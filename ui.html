@@ -95,7 +95,7 @@ addEventListener('keydown', (e) => { if (!waiting || e.repeat) return; e.prevent
 let MCP = null; const LINE = '打开 PowerShell，粘贴这一行，回车。以前链接过的也再做一次，会换成现在这个文件夹。', q1 = (s) => `"${s}"`, file = (o) => JSON.stringify(o, null, 2).replace(/\[[^\]{}]*\]/g, (x) => JSON.stringify(JSON.parse(x)).replaceAll('\",\"', '\", \"')), run = () => [MCP.node, MCP.self, 'mcp', String(MCP.port)], line = () => `${q1(MCP.node)} ${q1(MCP.self)} mcp ${MCP.port}`, oc = () => file({ mcp: { 'playtest-mark': { type: 'local', command: run(), enabled: true, timeout: 600000 } } });
 const AI = {
   Codex: [LINE + '桌面版和命令行共用这份设置。', () => `codex mcp add playtest-mark -- ${line()}`],
-  'Claude Code': [LINE, () => `claude mcp remove -s user playtest-mark; claude mcp add -s user playtest-mark ${line()}`],
+  'Claude Code': [LINE + '第一次会先提示 No MCP server named…，是正常的。', () => `claude mcp remove -s user playtest-mark; claude mcp add -s user playtest-mark ${line()}`],
   'Claude 桌面版（Code）': ['在你的项目文件夹里新建 .mcp.json，内容如下。已经有这个文件，就把 playtest-mark 那一段加进去。里面是你这台电脑上的路径，不要提交到团队仓库。', () => file({ mcpServers: { 'playtest-mark': { command: run()[0], args: run().slice(1) } } })],
   Antigravity: ['在右侧对话栏的 MCP 菜单里点「Manage MCP Servers」，再点「View raw config」，内容如下。已经有内容，就把 playtest-mark 那一段加进去，然后重启它。', () => file({ mcpServers: { 'playtest-mark': { command: run()[0], args: run().slice(1) } } })],
   'Gemini CLI': [LINE + '谷歌已不让个人账号用它，个人账号请选 Antigravity。', () => `gemini mcp add -s user --timeout 600000 playtest-mark ${line()}`],

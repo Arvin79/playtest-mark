@@ -102,8 +102,9 @@ F2、F3、F4、Alt 和你的 demo 撞键时，在首页右上角「快捷键设�
 
 | AI | 验证情况 |
 |---|---|
-| Codex | 整个流程走通过 |
-| Claude Code、Claude 桌面版、Antigravity、OpenCode、CodeMaker、Gemini 命令行 | 给出了设置方法，还没有走完整个流程 |
+| Codex、Claude 桌面版（Code） | 整个流程走通过 |
+| Claude Code 命令行 | 登记命令验证过，对话没有单独试 |
+| Antigravity、OpenCode、CodeMaker、Gemini 命令行 | 给出了设置方法，还没有走完整个流程 |
 
 它用的是 MCP，由你的 AI 软件在你自己的电脑上启动，不需要服务器。工具换了文件夹或换了新版本，要重新设置一次。
 
