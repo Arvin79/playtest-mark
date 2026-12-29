@@ -1,4 +1,5 @@
 // 认东西：屏幕上一个点 → 界面控件（DOM）或场景物体（three.js）。只在冻结后用。
+const cssEscape = CSS.escape.bind(CSS);   // 趁页面脚本还没跑先存下来：页面可能自己定义了叫 CSS 的变量
 const V = () => ({ w: innerWidth, h: innerHeight }), r1 = (n) => Math.round(n * 10) / 10;
 
 // ── three.js：库自己会把渲染器和场景公布给 __THREE_DEVTOOLS__，借这个口子拿到，不要求页面改代码
@@ -130,7 +131,7 @@ function look(x, y, skip) {
 }
 const labelDom = (el) => { const t = (el.innerText || el.value || el.alt || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim(), c = typeof el.className === 'string' && el.className.trim().split(/\s+/)[0]; return `${el.tagName.toLowerCase()}${el.id ? '#' + el.id : c ? '.' + c : ''}${t ? ` 「${t.slice(0, 16)}${t.length > 16 ? '…' : ''}」` : ''}`; };
 function selector(el) {
-  const root = el.getRootNode(), esc = CSS.escape, parts = [];
+  const root = el.getRootNode(), esc = cssEscape, parts = [];
   for (let e = el; e && e.nodeType === 1 && e.tagName !== 'BODY' && e.tagName !== 'HTML'; e = e.parentElement) {
     let s = e.id ? '#' + esc(e.id) : e.tagName.toLowerCase() + [...e.classList].slice(0, 3).map((c) => '.' + esc(c)).join('');
     if (!e.id && e.parentElement) { const same = [...e.parentElement.children].filter((c) => c.matches(s)); if (same.length > 1) s += `:nth-child(${[...e.parentElement.children].indexOf(e) + 1})`; }
