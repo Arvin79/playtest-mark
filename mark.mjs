@@ -23,7 +23,8 @@ const ORIGIN = `http://localhost:${PORT}`, API = '/__mark/', RECENT = join(SESS,
 const NODE = /fnm_multishells/i.test(process.execPath) ? realpathSync.native(process.execPath) : process.execPath;   // fnm 给的是临时链接，关掉命令行就没了，要换成真实位置
 const BACK = `"${NODE}" "${self}" status${PORT === 8850 ? '' : ` --port=${PORT}`}`;   // 清单里让 AI 回写用的命令
 const json = (f, d) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return d; } };
-const save = (f, s) => { writeFileSync(f + '.tmp', s); renameSync(f + '.tmp', f); };
+/** 别的程序（AI、编辑器、杀毒）正在读这个文件时，Windows 不让替换，等一下再试 */
+const save = (f, s) => { writeFileSync(f + '.tmp', s); for (let i = 0; ; i++) try { return renameSync(f + '.tmp', f); } catch (e) { if (i >= 25 || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) throw e; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); } };
 
 const keys = () => keysOf(json(KEYF));
 
@@ -51,7 +52,7 @@ if (args[0] === 'status') {
   console.log(`第 ${n} 条 → ${st}`); process.exit(0);
 }
 
-if (args[0] === 'mcp') await runMcp({ api: `${ORIGIN}${API}api/`, self, port: PORT, version: '1.1.1' });
+if (args[0] === 'mcp') await runMcp({ api: `${ORIGIN}${API}api/`, self, port: PORT, version: '1.1.2' });
 
 // ── 被测对象
 let target = null, session = null, find = () => [];
@@ -71,8 +72,10 @@ function open(q) {
   if (target.file) return `${ORIGIN}/${target.file.slice(target.root.length + 1).split(sep).map(encodeURIComponent).join('/')}`;
   const u = new URL(target.url); return ORIGIN + u.pathname + u.search + u.hash;
 }
+/** 这一轮的文件夹可能被人删了：当作没有，下一条重新开一轮 */
+function ongoing() { if (session && !existsSync(join(SESS, session.id, 'marks.json'))) { loaded.delete(session.id); session = null; } return session; }
 function current() {
-  if (session) return session; const d = new Date(), { name, file, url, root, source, notes, build } = target;
+  if (ongoing()) return session; const d = new Date(), { name, file, url, root, source, notes, build } = target;
   const id = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}_${safeName(name)}`;
   for (const p of ['shots', 'img', 'audio', 'clips']) mkdirSync(join(SESS, id, p), { recursive: true });
   session = { id, start: +d, target: { name, file, url, root, source, notes, build, words: target.words }, marks: [] }; loaded.set(id, session); store(session); return session;
@@ -171,10 +174,10 @@ async function api(req, res, u, path) {
   if (path === 'session') { const s = getSession(u.searchParams.get('s') || ''); return s ? ok({ ...s, dir: join(SESS, s.id) }) : bad(404, '没有这一轮跑测'); }
   if (path === 'keys' && req.method === 'POST') { const { action, code, reset } = JSON.parse(await body(req)); try { save(KEYF, JSON.stringify(reset ? ACTIONS : setKey(json(KEYF), action, code), null, 1)); } catch (e) { return bad(400, e.message); } return ok(keys()); }
   if (path === 'end') { const id = session?.id; session = null; return ok({ id }); }
-  if (path === 'hello') { asr.warm(); return ok({ voice: asr.ready, own: OWN, shot: !OWN && await chrome.hello(page).catch((e) => (console.error('[浏览器]', e.message), false)), count: session?.marks.filter((m) => !m.deleted).length || 0 }); }
+  if (path === 'hello') { asr.warm(); return ok({ voice: asr.ready, own: OWN, shot: !OWN && await chrome.hello(page).catch((e) => (console.error('[浏览器]', e.message), false)), count: ongoing()?.marks.filter((m) => !m.deleted).length || 0 }); }
   if (path === 'shot') { const pic = u.searchParams.has('own') ? await body(req) : await chrome.shot(page).catch((e) => (console.error('[截图]', e.message), null)); if (!pic) return ok({ file: null }); const s = current(), file = `shots/${Date.now()}.jpg`; writeFileSync(join(SESS, s.id, file), pic); return ok({ file, url: `${API}files/${encodeURIComponent(s.id)}/${file}` }); }
   if (path === 'list') {   // 游戏画面里的标记列表：只给要显示的几项
-    const s = session && takeBack(session);
+    const s = ongoing() && takeBack(session);
     return ok({ s: s?.id, keys: keys(), ai: feed.state, marks: s ? s.marks.filter((m) => !m.deleted).map((m) => ({ n: m.n, label: m.target?.label || '', text: m.text, note: m.note, asr: m.asr, status: m.status, reply: m.reply, sent: !!m.sent })) : [] });
   }
   if (path === 'say') {   // 全程说的一句：4 字节长度 + 说明 + 录音、整屏图、画面依次排好
@@ -248,4 +251,5 @@ server.listen(PORT, 'localhost', async () => {
   console.log(`跑测标记：${ORIGIN}${API}\n记录目录：${SESS}\n${keys().mark.name} 冻结标记　${keys().live.name} 边玩边说　关掉这个窗口就停止服务`);
   if (process.env.MARK_NOOPEN !== '1') await Promise.resolve(show(url)).catch((e) => console.error(`${e.message}。可以手动打开 ${url}`));
 });
+process.on('unhandledRejection', (e) => console.error('[出错了，服务继续]', e));   // 后台转写、拼图出错不能把整个服务带倒
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => { asr.stop(); process.exit(0); });

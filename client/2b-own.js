@@ -5,17 +5,19 @@ const camOn = () => !cam.own || !!cam.stream?.active;
 async function camAsk() {
   if (camOn()) return true;
   try { cam.stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { max: 12 }, width: { max: 3840 }, height: { max: 2160 }, cursor: 'never' }, audio: false, preferCurrentTab: true, selfBrowserSurface: 'include', surfaceSwitching: 'exclude', monitorTypeSurfaces: 'exclude' }); } catch { return false; }
-  const track = cam.stream.getVideoTracks()[0], reader = new MediaStreamTrackProcessor({ track }).readable.getReader(), small = new OffscreenCanvas(960, 540); let at = 0, busy = false;
-  (async () => { for (;;) { const { value, done } = await reader.read(); if (done) break; cam.last?.close(); cam.last = value; const now = raw.date(); if (busy || now - at < 140) continue; at = now; busy = true;
-    small.height = Math.round((960 * value.displayHeight) / value.displayWidth); const g = small.getContext('2d'); g.drawImage(value, 0, 0, 960, small.height); if (live?.open) arrow(g, 960 / innerWidth); small.convertToBlob({ type: 'image/jpeg', quality: 0.6 }).then((blob) => { cam.frames.push({ t: now, blob }); if (!cam.keep) { const need = live?.open ? talkNeed() + now - raw.now() : now - 7000; while (cam.frames[0]?.t < need) cam.frames.shift(); } }).finally(() => { busy = false; }); } cam.last?.close(); cam.last = null; })();
+  const track = cam.stream.getVideoTracks()[0], reader = new MediaStreamTrackProcessor({ track }).readable.getReader(); let small = new OffscreenCanvas(960, 540), at = 0, busy = false;
+  (async () => { for (;;) { const { value, done } = await reader.read(); if (done) break; cam.last?.close(); cam.last = value; const now = raw.date(); if (busy || now - at < 140) continue; at = now; busy = true; try {   // 某一帧出错就跳过，不能让后面的画面都停在旧的
+    small.height = Math.round((960 * value.displayHeight) / value.displayWidth); let g = small.getContext('2d'); if (g.isContextLost?.()) g = (small = new OffscreenCanvas(960, small.height)).getContext('2d'); g.drawImage(value, 0, 0, 960, small.height); if (live?.open) arrow(g, 960 / innerWidth); small.convertToBlob({ type: 'image/jpeg', quality: 0.6 }).then((blob) => { cam.frames.push({ t: now, blob }); if (!cam.keep) { const need = live?.open ? talkNeed() + now - raw.now() : now - 7000; while (cam.frames[0]?.t < need) cam.frames.shift(); } }).catch(() => {}).finally(() => { busy = false; }); } catch { busy = false; } } cam.last?.close(); cam.last = null; })().catch(() => {});
   return true;
 }
 /** 冻结后等画面传过来，再取最新一帧。画面直接留在页面里用，不等上传：浏览器网络出问题时也不会卡在冻结途中。 */
 async function camShot() {
-  if (!camOn()) return { file: null, error: '没有允许查看这个标签页，这条没有截图' }; await sleep(200); for (let i = 0; i < 20 && !cam.last; i++) await sleep(100); const f = cam.last; if (!f) return { file: null, error: '没有拿到画面' };
-  const img = el(document, 'canvas'); img.width = img.naturalWidth = f.displayWidth; img.height = img.naturalHeight = f.displayHeight; img.getContext('2d').drawImage(f, 0, 0);
+  if (!camOn()) return { file: null, error: '没有允许查看这个标签页，这条没有截图' }; await sleep(200); for (let i = 0; i < 20 && !cam.last; i++) await sleep(100); if (!cam.last) return { file: null, error: '没有拿到画面' };
+  const img = el(document, 'canvas'); for (let i = 0; i < 4 && cam.last; i++) { const f = cam.last; img.width = img.naturalWidth = f.displayWidth; img.height = img.naturalHeight = f.displayHeight; img.getContext('2d').drawImage(f, 0, 0); if (!(img.blank = blank(img))) break; await sleep(100); }
   return { img, file: new Promise((ok) => img.toBlob(ok, 'image/jpeg', 0.94)).then((b) => call('shot?own=1', b)).then((r) => r.file).catch((e) => (console.warn('[跑测标记] 截图没传上', e.message), null)) };
 }
+/** 整张全黑：可能是浏览器给了张空图，也可能游戏这会儿就是黑的。两种都不拿它盖住页面，直接让人看页面本身。 */
+function blank(c) { const x = new OffscreenCanvas(16, 9), g = x.getContext('2d', { willReadFrequently: true }); g.drawImage(c, 0, 0, 16, 9); return g.getImageData(0, 0, 16, 9).data.every((v, i) => i % 4 === 3 || v < 6); }
 /** 画面里本来没有鼠标，全程说的时候补画上，看得出指着哪里。 */
 function arrow(g, k) { if (locked()) return; const z = Math.max(1, k * 1.2); g.save(); g.translate(mouse.x * k, mouse.y * k); g.scale(z, z); g.beginPath(); for (const [x, y] of [[0, 0], [0, 17], [4, 13.5], [6.6, 19.5], [9.2, 18.4], [6.6, 12.6], [12, 12.6]]) g.lineTo(x, y); g.closePath(); g.fillStyle = '#fff'; g.strokeStyle = '#000'; g.lineWidth = 1.4; g.fill(); g.stroke(); g.restore(); }
 /** 开口那一刻的原尺寸整屏图。 */
@@ -35,7 +37,7 @@ function hear(stream, onText) {
     const me = (r = new SR()); Object.assign(me, { lang: 'zh-CN', processLocally: true, continuous: true, interimResults: true });
     me.onresult = (e) => { if (me !== r) return; now = [...e.results].map((x) => tidy(x[0].transcript)).filter(Boolean).join('，'); onText(all()); };
     me.onerror = (e) => { if (e.error !== 'no-speech' && e.error !== 'aborted') { stopped = true; console.warn('[跑测标记] 语音识别', e.error, e.message); } };
-    me.onend = () => { if (me !== r) return; old = all(); now = ''; if (stopped) ended?.(); else raw.st(() => !stopped && go(), 50); }; me.start(stream.getAudioTracks()[0]);
+    me.onend = () => { if (me !== r) return; old = all(); now = ''; if (stopped) ended?.(); else raw.st(() => { if (!stopped) try { go(); } catch (e) { stopped = true; console.warn('[跑测标记] 语音识别', e.message); } }, 50); }; me.start(stream.getAudioTracks()[0]);
   }; go();
-  return { reset() { old = now = ''; const o = r; go(); try { o.abort(); } catch {} }, stop: () => new Promise((ok) => { ended = () => ok(old || all()); if (stopped) return ended(); stopped = true; try { r.stop(); } catch { ended(); } raw.st(ended, 2500); }) };
+  return { reset() { old = now = ''; const o = r; try { go(); } catch { stopped = true; } try { o.abort(); } catch {} }, stop: () => new Promise((ok) => { ended = () => ok(old || all()); if (stopped) return ended(); stopped = true; try { r.stop(); } catch { ended(); } raw.st(ended, 2500); }) };
 }

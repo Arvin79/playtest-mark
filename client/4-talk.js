@@ -2,7 +2,7 @@
 const JOIN = 4000, LONG = 40000;   // 停顿多久才算说完一条（边玩边想，一句话中间停 2～4 秒很常见）；一条最长多久
 const BACK = 5000, LAG = 450;   // 带上开口前多久的画面；第一个字出来比真正开口晚多少（实测约 0.45 秒）
 /** 最早还用得着的时刻：还没存的那条的开口前几秒。再早的画面、按键、录音都可以扔。 */
-const talkNeed = () => Math.min(raw.now(), ...[...(live?.open || [])].map((s) => s.a)) - BACK - 1500;
+const talkNeed = (T = live) => Math.min(raw.now(), ...[...(T?.open || [])].map((s) => s.a)) - BACK - 1500;
 
 /** 边听边断句。on.start 一句开始，on.part 有新字，on.end 这句说完。 */
 function sentences(track, on, ev) {
@@ -13,15 +13,15 @@ function sentences(track, on, ev) {
       if (s.done) continue;   // 只认 Chrome 自己断的句。自己按停顿切会切在字中间，前后两半都听不准
       if (text && text !== s.text) { if (text.length > s.text.length) s.b = t; s.text = text; on.part(s); } if (e.results[i].isFinal) end(s); } };
     for (const k of ['start', 'speechstart']) me['on' + k] = () => ev.push(`${Math.round(raw.now())} ${k}`); me.onerror = (e) => { ev.push(`${Math.round(raw.now())} error ${e.error}`); if (e.error !== 'no-speech' && e.error !== 'aborted') { stopped = true; on.fail(e.error); } };
-    me.onend = () => { ev.push(`${Math.round(raw.now())} end`); for (const s of S.values()) end(s); if (stopped) ended?.(); else if (me === r) raw.st(() => !stopped && me === r && go(), 50); }; me.start(track);
-  }; go();
-  return { kick() { if (stopped) return; ev.push(`${Math.round(raw.now())} kick`); const o = r; go(); try { o.abort(); } catch {} }, stop: () => new Promise((ok) => { ended = ok; if (stopped) return ok(); stopped = true; try { r.stop(); } catch { ok(); } raw.st(ok, 2500); }) };
+    me.onend = () => { ev.push(`${Math.round(raw.now())} end`); for (const s of S.values()) end(s); if (stopped) ended?.(); else if (me === r) raw.st(() => !stopped && me === r && again(), 50); }; me.start(track);
+  }, again = () => { try { go(); } catch (e) { stopped = true; on.fail(e.message); } }; go();
+  return { kick() { if (stopped) return; ev.push(`${Math.round(raw.now())} kick`); const o = r; again(); try { o.abort(); } catch {} }, stop: () => new Promise((ok) => { ended = ok; if (stopped) return ok(); stopped = true; try { r.stop(); } catch { ok(); } raw.st(ok, 2500); }) };
 }
 /** 录音一直滚动留着，每句单独剪一段 wav。 */
-function tape(track) {
+function tape(track, T) {
   const L = [], reader = new MediaStreamTrackProcessor({ track }).readable.getReader(), o = { rate: 16000, peak: 0, loud: 0 };
   (async () => { for (;;) { const { value: v, done } = await reader.read(); if (done) break; const x = new Float32Array(v.numberOfFrames); v.copyTo(x, { planeIndex: 0, format: 'f32-planar' }); const k = Math.max(1, Math.round(v.sampleRate / 16000)), y = new Int16Array(Math.floor(x.length / k)); o.rate = Math.round(v.sampleRate / k); v.close();
-    for (let i = 0; i < y.length; i++) { let a = 0; for (let j = 0; j < k; j++) a += x[i * k + j]; a /= k; o.peak = Math.max(o.peak, Math.abs(a)); y[i] = Math.max(-1, Math.min(1, a)) * 32767; } if (y.some((v) => Math.abs(v) > 1600)) o.loud += (y.length / o.rate) * 1000; L.push({ t: raw.now(), y }); const n = talkNeed(); while (L[0].t < n) L.shift(); } })().catch(() => {}); const born = raw.now();
+    for (let i = 0; i < y.length; i++) { let a = 0; for (let j = 0; j < k; j++) a += x[i * k + j]; a /= k; o.peak = Math.max(o.peak, Math.abs(a)); y[i] = Math.max(-1, Math.min(1, a)) * 32767; } if (y.some((v) => Math.abs(v) > 1600)) o.loud += (y.length / o.rate) * 1000; L.push({ t: raw.now(), y }); const n = talkNeed(T); while (L[0]?.t < n) L.shift(); } })().catch(() => {}); const born = raw.now();
   o.cut = (a, b) => { const P = L.filter((c) => c.t >= a && c.t <= b).map((c) => c.y); if (born > a && P.length) P.unshift(new Int16Array(Math.round(((born - a) / 1000) * o.rate)));   // 刚开始听就开口：前面补空白，和画面对齐
     const n = P.reduce((s, c) => s + c.length, 0) * 2; if (!n) return null; const h = new DataView(new ArrayBuffer(44)), w = (p, s) => [...s].forEach((c, i) => h.setUint8(p + i, c.charCodeAt(0)));
     w(0, 'RIFF'); h.setUint32(4, 36 + n, true); w(8, 'WAVEfmt '); h.setUint32(16, 16, true); h.setUint16(20, 1, true); h.setUint16(22, 1, true); h.setUint32(24, o.rate, true); h.setUint32(28, o.rate * 2, true); h.setUint16(32, 2, true); h.setUint16(34, 16, true); w(36, 'data'); h.setUint32(40, n, true); return new Blob([h, ...P], { type: 'audio/wav' }); };
@@ -51,12 +51,14 @@ async function pickFrames(F, a, b, acts, more) {
 function talkTip() { if (live?.tip) live.tip.textContent = `在听　${live.n} 条　${KEYS.live.name} 结束${live.now ? '\n' + live.now.slice(-40) : ''}${live.news ? '\n' + live.news : ''}`; }
 async function startTalk() {
   const T = (live = { on: false, open: new Set(), pts: [], n: 0, now: '', seen: 0, id: raw.date(), last: Promise.resolve(), ev: [] }); window.__mark.talk = T; drawList();
-  try { const s = await openMic(); T.stream = new MediaStream([s.getAudioTracks()[0].clone()]); closeMic(); T.tape = tape(T.stream.getAudioTracks()[0].clone());
+  const hint = raw.st(() => toast('等麦克风，浏览器在问的话点允许', 0), 900);
+  T.off = () => { raw.ci(T.iv); raw.ct(T.wait); T.tracks?.forEach((t) => t.stop()); };
+  try { const s = await takeMic(), track = s.getAudioTracks()[0]; T.tracks = [track, track.clone()]; T.tape = tape(T.tracks[1], T);   // 两路都要记着关，不然每说一次就多占一路，越来越卡
     // 有声音却一直不出字：识别可能没起来，重启它。连着重启就越隔越久，免得游戏声音让它一直重启
     let wait = 2000; T.iv = raw.si(() => { if (T.on && !T.open.size && T.tape.loud > wait) { T.tape.loud = 0; wait = Math.min(wait * 2, 60000); T.ear.kick(); } }, 500);
-    const save = (g) => { raw.ct(T.wait); T.open.delete(g); if (T.group === g) T.group = null; if (!g.text) return; const job = gather(T, g); T.last = T.last.then(() => sendSay(T, job)).catch((e) => { T.lost = (T.lost || 0) + 1; toast(`有一句没存上：${e.message}`, 5000, true); T.tip = null; });};
+    const save = (g) => { raw.ct(T.wait); T.open.delete(g); if (T.group === g) T.group = null; if (!g.text) return; const job = gather(T, g); T.last = T.last.then(() => sendSay(T, job)).catch((e) => { T.lost = (T.lost || 0) + 1; T.tip = null; toast(`有一句没存上：${e.message}`, 5000, true); }); };
     T.flush = () => T.group && save(T.group);
-    T.ear = sentences(T.stream.getAudioTracks()[0], {
+    T.ear = sentences(track, {
       any() { T.tape.loud = 0; wait = 2000; },
       start(s) {
         const g = T.group; raw.ct(T.wait); if (g && s.a - g.b < JOIN && s.a - g.a < LONG) { g.segs.push(s); return; } if (g) save(g);
@@ -65,9 +67,9 @@ async function startTalk() {
       },
       part(s) { T.group.b = Math.max(T.group.b, s.b); T.now = T.group.text; talkTip(); },
       end() { const g = T.group; if (!g || g.segs.some((x) => !x.done)) return; raw.ct(T.wait); if (!T.on) return save(g); T.wait = raw.st(() => T.group === g && save(g), Math.max(0, g.b + JOIN + LAG - raw.now())); },
-      fail(e) { toast(`语音识别停了（${e}），按 ${KEYS.live.name} 重新开始`, 6000, true); T.tip = null; stopTalk(true); },
-    }, T.ev);
-  } catch (e) { live = null; closeMic(); return toast(e.name === 'NotAllowedError' ? '麦克风没有授权' : e.name === 'NotFoundError' ? '没有找到麦克风' : '录音不可用：' + e.message, 5000, true); }
+      fail(e) { T.dead ||= `语音识别停了（${e}），按 ${KEYS.live.name} 重新开始`; if (live !== T || !T.on) return; stopTalk(true); toast(T.dead, 6000, true); },
+    }, T.ev); const lost = () => { T.dead ||= `麦克风断开了，接好再按 ${KEYS.live.name}`; if (live !== T || !T.on) return; stopTalk(true); toast(T.dead, 6000, true); }; for (const t of T.tracks) t.addEventListener('ended', lost); if (T.dead) throw new Error(T.dead);
+  } catch (e) { live = null; T.off(); T.ear?.stop(); drawList(); return void toast(micError(e), 5000, true); } finally { raw.ct(hint); }
   T.on = true; T.tip = toast('在听', 0); T.tip.style.whiteSpace = 'pre-line'; talkTip();
 }
 /** 这一句要用的东西先拿到手，之后滚动扔掉也不怕。 */
@@ -88,8 +90,11 @@ async function sendSay(T, { s, F, acts, audio, meta }) {
   put(audio, { k: 'audio' }); put(full, { k: 'full' }); F.forEach((f, i) => put(f.blob, { k: 'frame', t: Math.round((f.t - s.a) / 100) / 10, pick: K.has(i) || undefined }));
   const J = new TextEncoder().encode(JSON.stringify({ ...meta, parts })), m = await call('say', new Blob([new Uint32Array([J.length]), J, ...B])); count = m.count; T.n++; if (T.now === s.text) { const x = (T.now = `已记下：${s.text}`); raw.st(() => { if (T.now === x) { T.now = ''; if (live === T) talkTip(); } }, 2500); } talkTip();
 }
+/** 马上算结束，收尾在后面慢慢做：不耽误接着按 F2、F3。quiet：因为冻结或出错才停的，不报结果。 */
 async function stopTalk(quiet) {
-  const T = live; if (!T?.on) return; T.on = false; raw.ci(T.iv); if (T.tip && !quiet) T.tip.textContent = '正在收尾…'; const hide = quiet && T.tip; if (hide) { toast(''); T.tip = null; } if (quiet) { T.keep = { frames: [...cam.frames], log: [...log], samples: [...samples] }; live = null; }   // 说到一半按了冻结：先留一份，免得被当成用不着的清掉
-  await T.ear.stop(); T.flush(); T.stream.getTracks().forEach((t) => t.stop()); await T.last; const peak = T.tape.peak; if (live === T) live = null; if (quiet) return pullList();
-  if (T.n) openIdle = true; await pullList(); drawList(); toast(T.n ? `记了 ${T.n} 条。回首页核对图、文字和控件，没问题就点提交` : peak > 0.01 ? '没有听出说话' : '没有录到声音，检查一下麦克风', 8000, !T.n);
+  const T = live; if (!T?.on) return; T.on = false; raw.ci(T.iv); T.keep = { frames: [...cam.frames], log: [...log], samples: [...samples] }; live = null; T.tip = null; drawList();   // 说到一半停的：先留一份，免得被当成用不着的清掉
+  toast(quiet ? '' : '正在收尾…', 0); saving++;
+  try { await T.ear.stop(); T.flush(); T.off(); await T.last; } finally { saving--; T.off(); }
+  if (quiet) return pullList(); if (T.n) openIdle = true; await pullList(); drawList(); if (live) return;   // 已经又开始听了，别盖掉它的提示
+  toast(T.n ? `记了 ${T.n} 条。回首页核对图、文字和控件，没问题就点提交` : T.lost ? '没存上，跑测标记可能关了' : T.tape.peak > 0.01 ? '没有听出说话' : '没有录到声音，检查一下麦克风', 8000, !T.n);
 }
