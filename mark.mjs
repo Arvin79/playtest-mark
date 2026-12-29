@@ -1,22 +1,27 @@
 // 跑测标记：node mark.mjs [html 路径 | 网址 | targets.json 里的 id]
 //          node mark.mjs status <跑测目录> <编号> done|ask|skip "说明"     （AI 改完回写）
+//          node mark.mjs mcp [端口]                                     （AI 客户端自己启动，边说边改）
 // 只监听本机。被测 html 原样不动，标记层在返回页面时临时加进去。
 import { spawn } from 'node:child_process';
-import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { constants, homedir, setPriority } from 'node:os';
+import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAsr } from './lib/asr.mjs';
 import { createChrome, openOwn } from './lib/chrome.mjs';
+import { createFeed, locked } from './lib/feed.mjs';
 import { ACTIONS, keysOf, setKey } from './lib/keys.mjs';
-import { createFinder, overview, stamp, writeReport } from './lib/report.mjs';
-import { walk, zip } from './lib/zip.mjs';
+import { runMcp } from './lib/mcp.mjs';
+import { createFinder, writeReport } from './lib/report.mjs';
 import { isSource, needsBuild, rootOf } from './lib/source.mjs';
 
-const here = dirname(fileURLToPath(import.meta.url)), self = join(here, 'mark.mjs'), PORT = +process.env.MARK_PORT || 8850, SESS = resolve(process.env.MARK_SESSIONS || join(here, 'sessions'));
+const here = dirname(fileURLToPath(import.meta.url)), self = join(here, 'mark.mjs'), PORT = (process.argv[2] === 'mcp' && +process.argv[3]) || +process.argv.find((x) => /^--port=\d+$/.test(x))?.slice(7) || +process.env.MARK_PORT || 8850, SESS = resolve(process.env.MARK_SESSIONS || join(here, 'sessions'));
 const CONF = process.env.MARK_TARGETS || join(here, 'targets.json'), conf = { words: '', targets: [], ...(existsSync(CONF) && JSON.parse(readFileSync(CONF, 'utf8'))) };
 const HOME = (process.env.MARK_HOME || conf.home || join(here, 'data')).replaceAll('\\', '/');   // 缓存：浏览器配置、临时文件。默认跟着工具目录走
 const ORIGIN = `http://localhost:${PORT}`, API = '/__mark/', RECENT = join(SESS, 'recent.json'), KEYF = join(SESS, '快捷键.json');
+const NODE = /fnm_multishells/i.test(process.execPath) ? realpathSync.native(process.execPath) : process.execPath;   // fnm 给的是临时链接，关掉命令行就没了，要换成真实位置
+const BACK = `"${NODE}" "${self}" status${PORT === 8850 ? '' : ` --port=${PORT}`}`;   // 清单里让 AI 回写用的命令
 const json = (f, d) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return d; } };
 const save = (f, s) => { writeFileSync(f + '.tmp', s); renameSync(f + '.tmp', f); };
 
@@ -24,15 +29,20 @@ const keys = () => keysOf(json(KEYF));
 
 // ── 跑测记录
 const loaded = new Map(), pad = (n) => String(n).padStart(2, '0'), safeName = (s) => s.replace(/[\\/:*?"<>|\s]+/g, '-').slice(0, 40);
-const getSession = (id) => { if (!/^[^\\/]+$/.test(id) || id.startsWith('.')) return null; if (!loaded.has(id)) { const s = json(join(SESS, id, 'marks.json')); if (!s) return null; loaded.set(id, s); } return takeBack(loaded.get(id)); };
+const getSession = (id) => { if (!/^[^\\/]+$/.test(id) || id.startsWith('.')) return null; if (!loaded.has(id)) { const s = json(join(SESS, id, 'marks.json')); if (!s) return null; loaded.set(id, s); freshen(s); } return takeBack(loaded.get(id)); };
+/** 从盘上读回来的：转写到一半工具被关掉的，不会再有人接着转；整个文件夹搬过的，清单里的命令要换成现在的位置 */
+function freshen(s) {
+  const stuck = s.marks.filter((m) => m.asr === 'busy'); for (const m of stuck) if (m.text) m.asr = 'ok'; else Object.assign(m, { asr: 'error', asrError: '工具中途关了' });
+  let md = ''; try { md = readFileSync(join(SESS, s.id, '清单.md'), 'utf8'); } catch {} if (stuck.length || !md.includes(`${BACK} "${join(SESS, s.id)}"`)) store(s);
+}
 /** 任何 AI 都可以把处理结果写进这一轮的 回写.json；文件变了就收进来。 */
 function takeBack(s) {
   let t; try { t = statSync(join(SESS, s.id, '回写.json')).mtimeMs; } catch { return s; } if (t === s.back) return s; const o = json(join(SESS, s.id, '回写.json')); if (!o) return s;   // 还没写完，下次再看
   s.back = t; for (const [n, r] of Object.entries(o)) { const m = s.marks.find((x) => x.n === +n); if (m && ['todo', 'done', 'ask', 'skip'].includes(r?.status)) Object.assign(m, { status: r.status, reply: String(r.reply ?? '') }); } store(s); return s;
 }
-const store = (s) => { const dir = join(SESS, s.id); save(join(dir, 'marks.json'), JSON.stringify(s, null, 1)); writeReport(dir, s, self); };
+const store = (s) => { const dir = join(SESS, s.id); save(join(dir, 'marks.json'), JSON.stringify(s, null, 1)); writeReport(dir, s, BACK); };
 
-const args = process.argv.slice(2);
+const args = process.argv.slice(2).filter((x) => !/^--port=/.test(x));
 if (args[0] === 'status') {
   const [, dir, n, st, reply = ''] = args; if (!['todo', 'done', 'ask', 'skip'].includes(st)) { console.error('状态只能是 todo / done / ask / skip'); process.exit(1); }
   const id = basename(resolve(dir)), up = await fetch(`${ORIGIN}${API}api/mark?s=${encodeURIComponent(id)}&n=${n}`, { method: 'PATCH', body: JSON.stringify({ status: st, reply }) }).catch(() => null);   // 服务开着就让它写，免得两边互相覆盖
@@ -40,6 +50,8 @@ if (args[0] === 'status') {
   if (!up) { const s = getSession(id), m = s?.marks.find((x) => x.n === +n); if (!m) { console.error(`没有找到第 ${n} 条`); process.exit(1); } Object.assign(m, { status: st, reply }); store(s); }
   console.log(`第 ${n} 条 → ${st}`); process.exit(0);
 }
+
+if (args[0] === 'mcp') await runMcp({ api: `${ORIGIN}${API}api/`, self, port: PORT, version: '1.1.0' });
 
 // ── 被测对象
 let target = null, session = null, find = () => [];
@@ -74,6 +86,8 @@ function projects() {
   const last = (p) => (target && (target.file || target.url).toLowerCase() === p.where.toLowerCase() ? Infinity : p.rounds[0]?.start || 0); return [...P.values()].sort((a, b) => last(b) - last(a) || 0);
 }
 
+const rounds = () => readdirSync(SESS).filter((d) => existsSync(join(SESS, d, 'marks.json'))).map(getSession).filter(Boolean), feed = createFeed(rounds);
+
 // ── 留言处理
 const asr = createAsr(HOME, join(here, 'voice')), chrome = createChrome({ profile: process.env.MARK_PROFILE || `${HOME}/chrome`, origin: ORIGIN, args: (process.env.MARK_CHROME || '').split('|').filter(Boolean) });
 /** own：开在用户自己的 Chrome 里（默认）。window：另开一个独立窗口，用调试协议截图，不用点允许，自测也用它。 */
@@ -83,7 +97,7 @@ async function transcribe(s, m) {
   try { const t = await asr.transcribe(join(SESS, s.id, m.audio), `以下是普通话的跑测留言。${conf.words}、${s.target.words || ''}`); if (t || !m.text) m.text = t; m.asr = 'ok'; delete m.asrError; } catch (e) { m.asr = 'error'; m.asrError = e.message; console.error('[转写]', e.message); }
   store(s);
 }
-const ff = (a) => new Promise((ok, no) => { let err = ''; const p = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...a], { windowsHide: true }); p.stderr.on('data', (d) => { err += d; }); p.on('error', no); p.on('close', (c) => (c ? no(new Error(err.slice(-400))) : ok())); });
+const ff = (a, low) => new Promise((ok, no) => { let err = ''; const p = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...a], { windowsHide: true }); if (low && p.pid) try { setPriority(p.pid, constants.priority.PRIORITY_LOW); } catch {} p.stderr.on('data', (d) => { err += d; }); p.on('error', no); p.on('close', (c) => (c ? no(new Error(err.slice(-400))) : ok())); });
 async function makeClip(s, m, c) {
   if (!c?.frames.length) return; const dir = join(SESS, s.id, 'clips', String(m.n)), rel = `clips/${m.n}`; mkdirSync(dir, { recursive: true });
   c.frames.forEach((f, i) => writeFileSync(join(dir, `${String(i).padStart(4, '0')}.jpg`), Buffer.from(f.data, 'base64')));
@@ -102,6 +116,23 @@ async function makeClip(s, m, c) {
     m.clip.stills = keep.map((i) => ({ f: `${rel}/${String(i).padStart(4, '0')}.jpg`, t: +((c.frames[i].t - c.start) / 1000).toFixed(1) }));
   }
   store(s);
+}
+
+/** 全程说的一句：图已经由页面挑好。有 ffmpeg 就再拼一段带声音的视频，放到最低优先级，别抢游戏的性能。 */
+async function sayClip(s, m, F, end) {
+  const dir = join(SESS, s.id, 'clips', String(m.n)), rel = `clips/${m.n}`, all = []; let last = -9; for (const f of F) if (f.pick || f.t - last >= 0.5) { all.push(f); last = f.t; }
+  m.clip = { all: all.map((f) => ({ f: `${rel}/${f.name}`, t: f.t })), stills: F.filter((f) => f.pick).map((f) => ({ f: `${rel}/${f.name}`, t: f.t })) }; store(s);
+  try {
+    writeFileSync(join(dir, 'list.txt'), F.map((f, i) => `file '${f.name}'\nduration ${Math.max(0.04, (F[i + 1]?.t ?? end) - f.t).toFixed(3)}`).join('\n') + `\nfile '${F.at(-1).name}'\n`);
+    await ff(['-threads', '1', '-f', 'concat', '-i', join(dir, 'list.txt'), ...(m.audio ? ['-i', join(SESS, s.id, m.audio)] : []), '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2,fps=12', '-c:v', 'libx264', '-threads', '1', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', join(dir, 'clip.mp4')], true); m.clip.video = `${rel}/clip.mp4`; store(s);
+  } catch (e) { if (e.code !== 'ENOENT') console.error('[视频]', e.message); }
+  rmSync(join(dir, 'list.txt'), { force: true }); for (const f of F) if (!all.includes(f)) rmSync(join(dir, f.name), { force: true });
+}
+
+/** 用户核对时改了「选中的控件」：可以换成当时指过、点过的，也可以自己写。改回原来的就恢复自动认出的那份 */
+function repick(s, m, label) {
+  m.auto ||= { target: m.target, guess: m.guess }; if (label === m.auto.target?.label) { Object.assign(m, m.auto); delete m.auto; return; }
+  const p = m.points?.find((x) => x.label === label), words = `${p?.selector || ''} ${label}`.split(/[^\w\u4e00-\u9fff-]+/).filter((x) => x.length > 1 && !/^\d+$/.test(x)); m.target = { label, selector: p?.selector, by: 'user' }; m.guess = words.length ? createFinder(s.target.source)(words) : undefined;
 }
 
 // ── 服务
@@ -130,13 +161,12 @@ let choosing = null; const choose = () => (choosing ||= new Promise((ok) => {
 
 async function api(req, res, u, path) {
   const ok = (o) => { res.writeHead(200, { 'content-type': TYPES['.json'], 'cache-control': 'no-store' }); res.end(JSON.stringify(o)); }, bad = (c, t) => { res.writeHead(c, { 'content-type': 'text/plain; charset=utf-8' }); res.end(t); }, page = u.searchParams.get('page');
-  if (path === 'home') return ok({ target, keys: keys(), session: session?.id, voice: asr.ready, chrome: chrome.connected, root: SESS, projects: projects().map(({ rounds, ...p }) => { const R = rounds.map((s) => { const a = s.marks.filter((m) => !m.deleted); return { id: s.id, start: s.start, count: a.length, todo: a.filter((m) => m.status === 'todo').length }; }), sum = (k) => R.reduce((n, r) => n + r[k], 0); return { ...p, count: sum('count'), todo: sum('todo'), rounds: R }; }) });
+  if (path === 'home') return ok({ mcp: { node: NODE, self, port: PORT, conf: process.env.XDG_CONFIG_HOME || join(homedir(), '.config') }, ai: feed.state, links: feed.links, target, keys: keys(), session: session?.id, voice: asr.ready, chrome: chrome.connected, root: SESS, projects: projects().map(({ rounds, ...p }) => { const R = rounds.map((s) => { const a = s.marks.filter((m) => !m.deleted); return { id: s.id, start: s.start, count: a.length, todo: a.filter((m) => m.status === 'todo').length, fresh: a.filter((m) => !locked(m)).length, queue: a.filter((m) => m.sent && !m.taken && m.status === 'todo').length }; }), sum = (k) => R.reduce((n, r) => n + r[k], 0); return { ...p, count: sum('count'), todo: sum('todo'), fresh: sum('fresh'), queue: sum('queue'), rounds: R }; }) });
   if (path === 'open') { const { q, launch } = JSON.parse(await body(req)); let url; try { url = q ? open(q) : ORIGIN + API; } catch (e) { return bad(400, e.message); } if (!OWN || launch) await show(url); return ok({ url, go: OWN && !launch }); }   // go：首页自己跳过去
   if (path === 'choose') { const q = await choose(); if (!q) return ok({}); let url; try { url = open(q); } catch (e) { return bad(400, e.message); } if (!OWN) await show(url); return ok({ url, go: OWN }); }
-  if (path === 'export') {   // 可以传给网页版 AI 或发给别人。默认全部；p = 只要某个 html；s = 只要某一轮
-    const one = u.searchParams.get('s'), p = u.searchParams.get('p'), L = projects().filter((x) => !p || x.where === p).map((x) => ({ ...x, rounds: x.rounds.filter((s) => !one || s.id === one) })).filter((x) => x.rounds.length); if (!L.length) return bad(404, '还没有跑测记录'); const o = overview(L), f = join(HOME, 'tmp', `export-${Date.now()}.zip`), name = one || `跑测记录_${p ? safeName(L[0].name) + '_' : ''}${stamp(Date.now()).replace(' ', '_').replaceAll(':', '')}`;
-    zip(f, [{ name: '总表.md', data: o.md }, { name: '全部记录.json', data: o.json }, { name: '数据格式.md', path: join(here, '数据格式.md') }, ...L.flatMap((x) => x.rounds).flatMap((s) => walk(join(SESS, s.id), (q) => q === 'fix' || /\.tmp$/.test(q)).map((q) => ({ name: `${s.id}/${q}`, path: join(SESS, s.id, q) })))]);
-    res.writeHead(200, { 'content-type': 'application/zip', 'content-length': statSync(f).size, 'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}.zip` }); return createReadStream(f).on('close', () => rmSync(f, { force: true })).pipe(res);
+  if (path === 'folder') {   // 在资源管理器里打开记录所在的文件夹，选中最近一轮
+    const { p } = JSON.parse(await body(req)), r = projects().find((x) => x.where === p)?.rounds[0]; if (p && !r) return bad(404, '还没有跑测记录'); const dir = p ? join(SESS, r.id) : SESS;   // 不说哪个 html 就打开总的
+    if (!process.env.MARK_NOFOLDER) spawn('explorer.exe', [p ? `/select,"${dir}"` : `"${dir}"`], { windowsVerbatimArguments: true, detached: true, stdio: 'ignore' }).on('error', () => {}).unref(); return ok({ dir });
   }
   if (path === 'session') { const s = getSession(u.searchParams.get('s') || ''); return s ? ok({ ...s, dir: join(SESS, s.id) }) : bad(404, '没有这一轮跑测'); }
   if (path === 'keys' && req.method === 'POST') { const { action, code, reset } = JSON.parse(await body(req)); try { save(KEYF, JSON.stringify(reset ? ACTIONS : setKey(json(KEYF), action, code), null, 1)); } catch (e) { return bad(400, e.message); } return ok(keys()); }
@@ -145,7 +175,19 @@ async function api(req, res, u, path) {
   if (path === 'shot') { const pic = u.searchParams.has('own') ? await body(req) : await chrome.shot(page).catch((e) => (console.error('[截图]', e.message), null)); if (!pic) return ok({ file: null }); const s = current(), file = `shots/${Date.now()}.jpg`; writeFileSync(join(SESS, s.id, file), pic); return ok({ file, url: `${API}files/${encodeURIComponent(s.id)}/${file}` }); }
   if (path === 'list') {   // 游戏画面里的标记列表：只给要显示的几项
     const s = session && takeBack(session);
-    return ok({ s: s?.id, keys: keys(), marks: s ? s.marks.filter((m) => !m.deleted).map((m) => ({ n: m.n, label: m.target?.label || '', text: m.text, note: m.note, asr: m.asr, status: m.status, reply: m.reply })) : [] });
+    return ok({ s: s?.id, keys: keys(), ai: feed.state, marks: s ? s.marks.filter((m) => !m.deleted).map((m) => ({ n: m.n, label: m.target?.label || '', text: m.text, note: m.note, asr: m.asr, status: m.status, reply: m.reply, sent: !!m.sent })) : [] });
+  }
+  if (path === 'say') {   // 全程说的一句：4 字节长度 + 说明 + 录音、整屏图、画面依次排好
+    const b = await body(req), k = b.readUInt32LE(0), { parts, hint = [], trace, ...rest } = JSON.parse(b.subarray(4, 4 + k).toString()), s = current(), dir = join(SESS, s.id), n = Math.max(0, ...s.marks.map((x) => x.n)) + 1, m = { n, status: 'todo', ...rest }, F = []; let at = 4 + k;
+    mkdirSync(join(dir, 'clips', String(n)), { recursive: true }); for (const p of parts) { const d = b.subarray(at, (at += p.size)); if (p.k === 'audio') writeFileSync(join(dir, (m.audio = `audio/${n}.wav`)), d); else if (p.k === 'full') writeFileSync(join(dir, (m.full = `img/${n}-full.jpg`)), d); else { const name = `${String(F.length).padStart(4, '0')}.jpg`; writeFileSync(join(dir, 'clips', String(n), name), d); F.push({ ...p, name }); } }
+    if (hint.length) m.guess = find(hint); m.trace = `clips/${n}/trace.json`; writeFileSync(join(dir, m.trace), JSON.stringify(trace)); s.start = Math.min(s.start, m.at); s.marks.push(m); store(s); if (F.length) sayClip(s, m, F, m.long + 0.4); feed.touch(); return ok({ s: s.id, n, count: s.marks.filter((x) => !x.deleted).length });
+  }
+  if (path === 'feed' && req.method === 'POST') {   // submit 是首页的「提交」；start / wait / stop 是 AI 那头的 MCP
+    const { act, ms = 50000, p, id, link } = JSON.parse(await body(req));
+    if (act === 'submit') { let n = 0; for (const s of projects().find((x) => x.where === p)?.rounds || []) { const L = s.marks.filter((m) => !m.deleted && !locked(m) && m.asr !== 'busy'); if (!L.length) continue; for (const m of L) m.sent = Date.now(); n += L.length; store(s); } feed.submit(); return ok({ n, ai: feed.state }); }
+    if (act === 'hi') { feed.hi(id, link); return ok({}); } if (act === 'stop') { feed.stop(); return ok({}); } if (act === 'start') { feed.start(); return ok({ home: ORIGIN + API, target }); }
+    const R = await feed.wait(Math.min(ms, 3600000), () => res.destroyed); if (res.destroyed) return; if (R?.length) { feed.took(R); for (const s of new Set(R.map((x) => x.s))) store(s); }
+    return ok(R ? { idle: feed.idle, items: R.map(({ s, m }) => ({ m, s: s.id, start: s.start, dir: join(SESS, s.id), target: s.target })) } : { stopped: true });
   }
   if (path === 'clip') return ok({ on: chrome.clipStart(page) });
   if (path === 'mark' && req.method === 'POST') {
@@ -153,13 +195,15 @@ async function api(req, res, u, path) {
     m.full = image(dir, `${n}-full`, full); m.crop = image(dir, `${n}-crop`, crop); if (hint.length) m.guess = find(hint);
     if (trace) { mkdirSync(join(dir, 'clips', String(n)), { recursive: true }); m.trace = `clips/${n}/trace.json`; writeFileSync(join(dir, m.trace), JSON.stringify(trace)); }
     if (m.kind === 'live') { const c = frames || chrome.clipStop(page); if (d.hasAudio) clips.set(`${s.id}/${n}`, c); else makeClip(s, m, c); }
-    if (d.hasAudio && !m.text) m.asr = 'busy'; delete m.hasAudio; s.start = Math.min(s.start, m.at); s.marks.push(m); store(s); return ok({ s: s.id, n, count: s.marks.filter((x) => !x.deleted).length });
+    if (d.hasAudio && !m.text) m.asr = 'busy'; delete m.hasAudio; s.start = Math.min(s.start, m.at); s.marks.push(m); store(s); feed.touch(); return ok({ s: s.id, n, count: s.marks.filter((x) => !x.deleted).length });
   }
   if (path === 'mark' || path === 'audio' || path === 'retry') {
-    const s = getSession(u.searchParams.get('s') || ''), m = s?.marks.find((x) => x.n === +u.searchParams.get('n')); if (!m) return bad(404, '没有这一条');
+    const num = +u.searchParams.get('n'), got = (x) => x.marks.find((y) => y.n === num)?.taken || 0;   // 隔了一阵再回对话，AI 可能说不出是哪一轮：就当是最近交给它的那一轮
+    const s = u.searchParams.get('s') ? getSession(u.searchParams.get('s')) : rounds().filter(got).sort((a, b) => got(b) - got(a))[0], m = s?.marks.find((x) => x.n === num); if (!m) return bad(404, '没有这一条');
     if (path === 'audio') { const b = await body(req), key = `${s.id}/${m.n}`, c = clips.get(key); clips.delete(key); if (b.length) { m.audio = `audio/${m.n}.webm`; writeFileSync(join(SESS, s.id, m.audio), b); if (m.text && (m.typed || !asr.ready)) store(s); else transcribe(s, m); } else { delete m.asr; store(s); } if (c) makeClip(s, m, c); return ok({}); }
     if (path === 'retry') { if (m.audio) transcribe(s, m); return ok({}); }
-    const p = JSON.parse(await body(req)); for (const k of ['text', 'note', 'status', 'reply', 'deleted']) if (k in p) m[k] = p[k]; store(s); return ok(m);
+    const p = JSON.parse(await body(req)); if (locked(m) && ['text', 'note', 'deleted', 'stills', 'pick'].some((k) => k in p)) return bad(409, '这一条已经提交，要改就在 AI 对话里说'); if ('pick' in p) repick(s, m, String(p.pick).trim());
+    for (const k of ['text', 'note', 'status', 'reply', 'deleted']) if (k in p) m[k] = p[k]; if (p.stills && m.clip?.all) m.clip.stills = m.clip.all.filter((x) => p.stills.includes(x.f)); store(s); return ok(m);
   }
   return bad(404, 'not found');
 }

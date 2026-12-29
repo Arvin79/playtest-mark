@@ -3,7 +3,7 @@ let top0 = false; try { top0 = window !== parent && !!parent.__markAdopt; } catc
 if (top0) { parent.__markAdopt(window); return; }
 const PAGE = (window.__markPage = Math.random().toString(36).slice(2)), wins = [], clock = installClock(window), raw = clock.raw;
 const sleep = (ms) => new Promise((r) => raw.st(r, ms)), el = (d, tag, cls, text) => { const e = d.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-const f0 = window.fetch.bind(window), call = async (path, o, method = 'POST') => { const r = await f0(`/__mark/api/${path}${path.includes('?') ? '&' : '?'}page=${PAGE}`, { method, body: o instanceof Blob ? o : JSON.stringify(o ?? {}) }); if (!r.ok) throw new Error(await r.text()); return r.json(); };
+const f0 = window.fetch.bind(window), call = async (path, o, method = 'POST') => { const r = await f0(`/__mark/api/${path}${path.includes('?') ? '&' : '?'}page=${PAGE}`, { method, body: o instanceof Blob ? o : JSON.stringify(o ?? {}), signal: AbortSignal.timeout(path === 'say' ? 30000 : 10000) }).catch((e) => { throw e.name === 'TimeoutError' ? new Error('等太久没有回应，刷新页面再试') : e; }); if (!r.ok) throw new Error(await r.text()); return r.json(); };
 const adapter = () => { for (const w of alive()) for (const a of ADAPTERS) try { if (a.test(w)) return [a, w]; } catch {} return []; }, ask = (k, d) => { try { const [a, w] = adapter(); return a?.[k]?.(w) ?? d; } catch (e) { console.warn('[跑测标记] 适配器出错', e); return d; } };
 let mode = 'idle', count = 0, live = null, voice = '';   // voice：chrome 边说边出字 / rec 录下来由本机模型转 / 空 只能打字
 let model = false; const setVoice = () => { voice = speech === 'ok' ? 'chrome' : model ? 'rec' : ''; };   // idle / busy（进出冻结的瞬间）/ mark
@@ -48,14 +48,14 @@ function peekOn(e) {
   if (alt && e.type === 'keydown') { e.preventDefault(); if (!peek && !e.repeat) { const p = (peek = { el: locked(), ours: false }); drawList(); raw.st(() => { const k = peek === p && mode === 'idle' && locked(); if (k) { p.ours = true; k.ownerDocument.exitPointerLock(); } }, 40); } return false; }
   if (!peek) return false; if (alt && e.type === 'keyup') { e.preventDefault(); endPeek(true); return false; }
   if (e.type === 'blur' && e.target === e.currentTarget && !document.hasFocus()) { endPeek(false); return false; }
-  if (host && e.target === host) { if (e.type === 'click') { const t = e.composedPath()[0], li = t.closest?.('li[data-n]'); if (li) openMarkPage(li.dataset.n); else if (t.closest?.('.mp,header')) onF4(); } return true; }   // 标记列表
+  if (host && e.target === host) { if (e.type === 'click') { const t = e.composedPath()[0], li = t.closest?.('li[data-n]'); if (li) openMarkPage(li.dataset.n); else if (t.closest?.('.go')) openMarkPage(''); else if (t.closest?.('.mp,header')) onF4(); } return true; }   // 标记列表
   return peek.ours && (e.type === 'pointerlockchange' || (/^(mouse|pointer|click|dblclick|auxclick|contextmenu|wheel)/.test(e.type) && (e.target === peek.el || e.target.tagName === 'CANVAS')));   // 别让玩法以为要暂停，也别转视角、开枪
 }
 async function endPeek(back) { const p = peek; if (!p) return; peek = null; drawList(); if (!p.el) return; if (!(back && (await relockTo(p.el))) && p.ours) p.el.ownerDocument.dispatchEvent(new Event('pointerlockchange')); }
 const openMarkPage = (n) => window.open(`/__mark/?s=${encodeURIComponent(list.s)}#n${n}`, '_blank');
 
 // ── 每 0.1 秒记一次状态，只留最近 5 秒（边玩边说时一直留）
-const samples = []; raw.si(() => { if (mode !== 'idle') return; const t = raw.now(), s = ask('sample'); if (s) samples.push({ t, ...s }); if (!live) for (const L of [samples, log]) while (L.length && L[0].t < t - 5000) L.shift(); }, 100);
+const samples = []; raw.si(() => { if (mode !== 'idle') return; const t = raw.now(), s = ask('sample'); if (s) samples.push({ t, ...s }); const need = live?.open ? talkNeed() : live ? 0 : t - 5000; for (const L of [samples, log]) while (L.length && L[0].t < need) L.shift(); }, 100);
 
 // ── 录音
 const mic = { stream: null };
@@ -80,7 +80,12 @@ function toast(text, ms = 2600, bad = false) {
 
 // ── 标记列表。平时叠在页面上，不接鼠标；冻结时画在标记层里，能点。截图和录画面时收掉，不混进证据
 let list = { marks: [] }, listKey = '', openIdle = false, openMark = true, host = null;
-async function pullList() { try { const d = await call('list'), k = JSON.stringify(d); if (k !== listKey) { listKey = k; list = d; KEYS = d.keys; drawList(); } } catch {} }
+async function pullList() { try { const d = await call('list'), k = JSON.stringify(d); if (k !== listKey) { const was = list; listKey = k; list = d; KEYS = d.keys; drawList(); if (was.s === d.s) news(was, d); if (live?.on) talkTip(); } } catch {} }
+/** AI 改好或有疑问时，在画面上说一声。不自动刷新，免得打断正在玩的 */
+function news(was, d) {
+  const L = d.marks.filter((m) => ['done', 'ask'].includes(m.status) && was.marks.some((o) => o.n === m.n && o.status !== m.status)).map((m) => m.status === 'done' ? `第 ${m.n} 条改好了，刷新看${m.reply ? `：${m.reply.slice(0, 60)}` : ''}` : `第 ${m.n} 条 AI 有疑问，回 AI 对话里聊`); if (!L.length) return;
+  if (!live?.tip) { toast(L.join('\n'), 8000).style.whiteSpace = 'pre-line'; return; } const T = live, x = (T.news = L.join('\n')); talkTip(); raw.st(() => { if (T.news === x) { T.news = ''; if (live === T) talkTip(); } }, 10000);
+}
 function drawList() {
   over?.list(); const on = mode === 'idle' && !live && (list.marks.length || openIdle); if (!on) { host?.remove(); host = null; return; }
   if (!host?.isConnected) { host = el(document, 'div'); host.dataset.mark = ''; host.popover = 'manual'; host.style.cssText = 'all:initial;position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:2147483646;background:none;border:0;overflow:visible'; host.attachShadow({ mode: 'open' }); (document.body || document.documentElement).append(host); try { host.showPopover(); } catch {} }
@@ -90,17 +95,17 @@ function onF4() { if (mode === 'busy') return; if (mode === 'mark') openMark = !
 raw.si(() => { if (document.visibilityState === 'visible') pullList(); }, 2000);
 
 // ── 进出冻结
-let over = null, lockEl = null, focusEl = null, unopen = null;
-async function onF2() { if (mode === 'busy') return; if (mode === 'mark') return over.leave(); if (live) await stopLive(); return enter(); }
+let over = null, lockEl = null, focusEl = null, unopen = null, again = false;   // again：全程说的时候按了冻结，继续玩时接着听
+async function onF2() { if (mode === 'busy') return; if (mode === 'mark') return over.leave(); const had = !!tip; if (live?.open) { again = true; stopTalk(true); } else if (live) await stopLive(); return enter(had); }
 /** 第一次：问能不能看标签页。允许后浏览器会多出一条提示栏、页面变矮，所以放开几帧让页面重排，再冻住。 */
 async function firstAsk(freeze) { if (camOn() || !(await camAsk())) return; alive().forEach((w) => w.__markClock.resume()); await sleep(450); freeze?.(); }
-async function enter() {
-  mode = 'busy'; const tipped = !!tip || !!host, freeze = () => alive().forEach((w) => w.__markClock.freeze()); toast(''); drawList(); freeze(); held = new Map(phys); const t = raw.date();
+async function enter(had) {
+  mode = 'busy'; const tipped = had || !!tip || !!host, freeze = () => alive().forEach((w) => w.__markClock.freeze()); toast(''); drawList(); freeze(); held = new Map(phys); const t = raw.date();
   const lk = locked(); lockEl = lk; focusEl = document.activeElement; const b0 = lk && boxOf(lk), cross = b0 && { x: b0.x, y: b0.y, width: b0.w, height: b0.h }; if (lk) lk.ownerDocument.exitPointerLock(); await firstAsk(freeze);
   const from = cross ? { x: cross.x + cross.width / 2, y: cross.y + cross.height / 2 } : mouse;
   if (voice) openMic().catch(() => {}); if (tipped) await new Promise((r) => raw.raf(() => raw.raf(r)));   // 等提示条从画面上消失再截图
   try {
-    const c0 = raw.now(), s = await (cam.own ? camShot() : call('shot')).catch((e) => ({ error: e.message })), c1 = raw.now(), img = s.url ? await load(s.url).catch((e) => { s.error = e.message; return null; }) : null;
+    const c0 = raw.now(), s = await (cam.own ? camShot() : call('shot')).catch((e) => ({ error: e.message })), c1 = raw.now(), img = s.img || (s.url ? await load(s.url).catch((e) => { s.error = e.message; return null; }) : null);
     const c2 = raw.now(); prepare3(ask('names', [])); unopen = openPointer(alive().map((w) => w.document));
     over = createOverlay({ img, file: s.file, error: s.error, from, at: t, state: stateNow() }); mode = 'mark'; over.list(); pullList(); window.__mark.cost = { shot: Math.round(c1 - c0), load: Math.round(c2 - c1), open: Math.round(raw.now() - c2) };
   } catch (e) { console.error('[跑测标记]', e); mode = 'mark'; await leave(); toast('标记层打开失败：' + e.message, 6000, true); }
@@ -113,7 +118,7 @@ async function leave() {
   await sleep(30); mode = 'idle'; drawList();   // 等迟到的焦点 / 锁定事件过去再放行
   alive().forEach((w) => w.__markClock.resume());
   for (const [k, v] of held) if (!phys.has(k)) release(v);   // 冻结前按着、冻结中松开的键，补一个松开给页面
-  if (!relock) lockEl.ownerDocument.dispatchEvent(new Event('pointerlockchange')); lockEl = null;
+  if (!relock) lockEl.ownerDocument.dispatchEvent(new Event('pointerlockchange')); lockEl = null; if (again) { again = false; startTalk(); }
 }
 async function relockTo(e) { if (!e?.isConnected || e.ownerDocument.pointerLockElement === e) return true; try { await Promise.race([e.requestPointerLock(), sleep(1200).then(() => { throw 0; })]); return true; } catch { return e.ownerDocument.pointerLockElement === e; } }
 function release(v) {
@@ -144,7 +149,7 @@ function createOverlay({ img, file, error, from, at, state }) {
   frame.style.setProperty('display', 'block', 'important'); ([...document.querySelectorAll('dialog')].filter((d) => d.matches(':modal')).pop() || document.body).append(frame); try { frame.showPopover(); } catch {}
   const w = frame.contentWindow, d = w.document; d.open(); d.write(`<!doctype html><meta charset="utf-8"><style>${CSS_OVER}</style><body></body>`); d.close();
   const add = (p, tag, cls, text) => p.appendChild(el(d, tag, cls, text)), put = (e, b) => { e.style.left = b.x + 'px'; e.style.top = b.y + 'px'; if (b.w != null) { e.style.width = b.w + 'px'; e.style.height = b.h + 'px'; } }, B = d.body;
-  if (img) { const g = add(B, 'img'); g.id = 'bg'; g.src = img.src; g.draggable = false; g.style.cssText = `width:${innerWidth}px;height:${innerHeight}px`; }
+  if (img) { const cv = img.tagName === 'CANVAS', g = add(B, cv ? 'canvas' : 'img'); g.id = 'bg'; if (cv) { g.width = img.width; g.height = img.height; g.getContext('2d').drawImage(img, 0, 0); } else { g.src = img.src; g.draggable = false; } g.style.cssText = `width:${innerWidth}px;height:${innerHeight}px`; }
   const olds = add(B, 'div'), hov = add(B, 'div', 'box'), pt = add(B, 'div', 'pt'), tag = add(B, 'div', 'tag'), bar = add(B, 'div'); bar.id = 'bar'; hov.hidden = pt.hidden = tag.hidden = true;
   const say = (t, bad) => { bar.firstChild?.remove(); const s = el(d, 'span', bad ? 'err' : ''); if (bad) s.textContent = t; else s.innerHTML = '<b>已冻结</b>'; bar.prepend(s); };
   say(); const help = add(bar, 'i', '', '悬停点击选控件，拖动框区域，滚轮换内外层，' + KEYS.list.name + ' 标记列表'), num = add(bar, 'i', '', `本轮 ${count} 条`), go = add(bar, 'button', 'main', `继续玩 ${KEYS.mark.name}`); go.onclick = () => leaveAll();
@@ -194,7 +199,7 @@ function createOverlay({ img, file, error, from, at, state }) {
         if (busy) return; busy = true; ok.textContent = '保存中…'; await starting; raw.ci(iv); const heard = await hush(), a = await r?.stop(); r = null; const words = ta.value.trim(), text = heard && words, note1 = text ? '' : words, blob = a && (a.peak > 0.01 || !note1) ? a.blob : null; if (kind !== 'rec' && !words && !(model && blob)) { busy = false; if (quit) return card.cancel(); ok.textContent = '完成 Enter'; ta.focus(); ta.placeholder = kind ? '没听清，再说一次，或者打字' : '写一句哪里不对再保存，不要这条按 Esc'; if (kind) start(); return; }
         try {
           const n = count + 1, pic = draw(img, b, sel.kind, n), R = (v, t) => Math.round((v / t) * 1000) / 10;
-          const m = await call('mark', { kind: sel.kind, at: t0, view: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio }, region: { x: R(b.x, innerWidth), y: R(b.y, innerHeight), w: R(b.w, innerWidth), h: R(b.h, innerHeight), px: { x: r1(b.x), y: r1(b.y), w: r1(b.w), h: r1(b.h) } }, target, state, text: text || '', typed: typed || undefined, note: note1, shot: file, hint: hint.filter(Boolean), hasAudio: !!blob, silent: !!a && a.peak <= 0.01, ...pic });
+          const m = await call('mark', { kind: sel.kind, at: t0, view: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio }, region: { x: R(b.x, innerWidth), y: R(b.y, innerHeight), w: R(b.w, innerWidth), h: R(b.h, innerHeight), px: { x: r1(b.x), y: r1(b.y), w: r1(b.w), h: r1(b.h) } }, target, state, text: text || '', typed: typed || undefined, note: note1, shot: await file, hint: hint.filter(Boolean), hasAudio: !!blob, silent: !!a && a.peak <= 0.01, ...pic });
           count = m.count; num.textContent = `本轮 ${count} 条`; const o = add(olds, 'div', 'box old'); put(o, b); add(o, 'span', 'num', m.n);
           if (blob) await call(`audio?s=${encodeURIComponent(m.s)}&n=${m.n}`, blob); close(); pullList(); if (a && a.peak <= 0.01 && !words) say(`第 ${m.n} 条没录到声音，检查一下麦克风`, true); else say(); hover(mouse);
         } catch (e) { busy = false; ok.textContent = '重试 Enter'; rec.className = 'no'; st.textContent = '没有保存上：' + e.message; throw e; }
@@ -218,7 +223,7 @@ function draw(img, b, kind, n) {
 }
 
 // ── 边玩边说
-async function onF3() { if (mode !== 'idle') return; if (!voice) return toast(speech === 'wait' ? '语音包正在下载，好了会提示' : `这里用不了语音，${KEYS.live.name} 不能用，用 ${KEYS.mark.name} 打字`, 4000, true); if (!camOn()) { mode = 'busy'; toast(''); const k = locked(); await firstAsk(); await relockTo(k); mode = 'idle'; } if (live) return live.on && stopLive(); return startLive(); }
+async function onF3() { if (mode !== 'idle') return; if (!voice) return toast(speech === 'wait' ? '语音包正在下载，好了会提示' : `这里用不了语音，${KEYS.live.name} 不能用，用 ${KEYS.mark.name} 打字`, 4000, true); if (!camOn()) { mode = 'busy'; toast(''); const k = locked(); await firstAsk(); await relockTo(k); mode = 'idle'; } if (live) return live.on && (live.open ? stopTalk() : stopLive()); return voice === 'chrome' && cam.own ? startTalk() : startLive(); }
 const NAME = { M0: '左键', M1: '中键', M2: '右键', Space: '空格', ShiftLeft: '左Shift' }, key = (k) => NAME[k] || k.replace(/^(Key|Digit)/, '');
 async function startLive() {
   live = { on: false, t: raw.now(), at: raw.date(), state: stateNow() }; const k0 = locked(), b0 = k0 && boxOf(k0), c = b0 && { x: b0.x, y: b0.y, width: b0.w, height: b0.h };
