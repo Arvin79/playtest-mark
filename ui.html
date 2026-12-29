@@ -99,7 +99,7 @@ const AI = {
   'Claude 桌面版（Code）': ['在你的项目文件夹里新建 .mcp.json，内容如下。已经有这个文件，就把 playtest-mark 那一段加进去。里面是你这台电脑上的路径，不要提交到团队仓库。', () => file({ mcpServers: { 'playtest-mark': { command: run()[0], args: run().slice(1) } } })],
   Antigravity: ['在右侧对话栏的 MCP 菜单里点「Manage MCP Servers」，再点「View raw config」，内容如下。已经有内容，就把 playtest-mark 那一段加进去，然后重启它。', () => file({ mcpServers: { 'playtest-mark': { command: run()[0], args: run().slice(1) } } })],
   'Gemini CLI': [LINE + '谷歌已不让个人账号用它，个人账号请选 Antigravity。', () => `gemini mcp add -s user --timeout 600000 playtest-mark ${line()}`],
-  CodeMaker: [() => `打开（没有就新建）${MCP.conf}\\codemaker\\codemaker.json，内容如下。已经有内容，就把 mcp 那一段加进去。`, oc],
+  CodeMaker: ['把下面整段粘贴到 CodeMaker 的对话里发送，让它自己加，装在哪、哪个版本都一样。加好后新开一个对话。autoApprove 是让它用这个工具时不用每次问你，不想要就删掉那一行。', () => `把下面这个本机 MCP 加到你自己的全局 MCP 配置里，已有的都不要动，也不要改这里的路径。加好后告诉我写进了哪个文件。\n\n${file({ 'playtest-mark': { type: 'stdio', command: run()[0], args: run().slice(1), env: {}, timeout: 120, disabled: false, autoApprove: true } })}`],
   OpenCode: [() => `打开（没有就新建）${MCP.conf}\\opencode\\opencode.json，内容如下。已经有内容，就把 mcp 那一段加进去。`, oc],
   其他: ['在它的 MCP 设置里新增一个本机（stdio）服务，启动命令如下。', line],
 };
