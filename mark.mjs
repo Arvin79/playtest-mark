@@ -10,7 +10,7 @@ import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAsr } from './lib/asr.mjs';
 import { createChrome, openOwn } from './lib/chrome.mjs';
-import { createFeed, locked } from './lib/feed.mjs';
+import { archived, createFeed, locked } from './lib/feed.mjs';
 import { ACTIONS, keysOf, setKey } from './lib/keys.mjs';
 import { runMcp } from './lib/mcp.mjs';
 import { createFinder, writeReport } from './lib/report.mjs';
@@ -52,7 +52,7 @@ if (args[0] === 'status') {
   console.log(`第 ${n} 条 → ${st}`); process.exit(0);
 }
 
-if (args[0] === 'mcp') await runMcp({ api: `${ORIGIN}${API}api/`, self, port: PORT, version: '1.1.2' });
+if (args[0] === 'mcp') await runMcp({ api: `${ORIGIN}${API}api/`, self, port: PORT, version: '1.1.3' });
 
 // ── 被测对象
 let target = null, session = null, find = () => [];
@@ -164,31 +164,32 @@ let choosing = null; const choose = () => (choosing ||= new Promise((ok) => {
 
 async function api(req, res, u, path) {
   const ok = (o) => { res.writeHead(200, { 'content-type': TYPES['.json'], 'cache-control': 'no-store' }); res.end(JSON.stringify(o)); }, bad = (c, t) => { res.writeHead(c, { 'content-type': 'text/plain; charset=utf-8' }); res.end(t); }, page = u.searchParams.get('page');
-  if (path === 'home') return ok({ mcp: { node: NODE, self, port: PORT, conf: process.env.XDG_CONFIG_HOME || join(homedir(), '.config') }, ai: feed.state, links: feed.links, target, keys: keys(), session: session?.id, voice: asr.ready, chrome: chrome.connected, root: SESS, projects: projects().map(({ rounds, ...p }) => { const R = rounds.map((s) => { const a = s.marks.filter((m) => !m.deleted); return { id: s.id, start: s.start, count: a.length, todo: a.filter((m) => m.status === 'todo').length, fresh: a.filter((m) => !locked(m)).length, queue: a.filter((m) => m.sent && !m.taken && m.status === 'todo').length }; }), sum = (k) => R.reduce((n, r) => n + r[k], 0); return { ...p, count: sum('count'), todo: sum('todo'), fresh: sum('fresh'), queue: sum('queue'), rounds: R }; }) });
+  if (path === 'home') return ok({ mcp: { node: NODE, self, port: PORT, conf: process.env.XDG_CONFIG_HOME || join(homedir(), '.config') }, ai: feed.state, links: feed.links, target, keys: keys(), session: session?.id, voice: asr.ready, chrome: chrome.connected, root: SESS, projects: projects().map(({ rounds, ...p }) => { const R = rounds.map((s) => { const a = s.marks.filter((m) => !m.deleted); return { id: s.id, start: s.start, count: a.length, todo: a.filter((m) => m.status === 'todo' && !archived(m)).length, open: a.filter((m) => !archived(m)).length }; }), sum = (k) => R.reduce((n, r) => n + r[k], 0); return { ...p, count: sum('count'), todo: sum('todo'), open: sum('open'), rounds: R }; }) });
   if (path === 'open') { const { q, launch } = JSON.parse(await body(req)); let url; try { url = q ? open(q) : ORIGIN + API; } catch (e) { return bad(400, e.message); } if (!OWN || launch) await show(url); return ok({ url, go: OWN && !launch }); }   // go：首页自己跳过去
   if (path === 'choose') { const q = await choose(); if (!q) return ok({}); let url; try { url = open(q); } catch (e) { return bad(400, e.message); } if (!OWN) await show(url); return ok({ url, go: OWN }); }
   if (path === 'folder') {   // 在资源管理器里打开记录所在的文件夹，选中最近一轮
     const { p } = JSON.parse(await body(req)), r = projects().find((x) => x.where === p)?.rounds[0]; if (p && !r) return bad(404, '还没有跑测记录'); const dir = p ? join(SESS, r.id) : SESS;   // 不说哪个 html 就打开总的
     if (!process.env.MARK_NOFOLDER) spawn('explorer.exe', [p ? `/select,"${dir}"` : `"${dir}"`], { windowsVerbatimArguments: true, detached: true, stdio: 'ignore' }).on('error', () => {}).unref(); return ok({ dir });
   }
-  if (path === 'session') { const s = getSession(u.searchParams.get('s') || ''); return s ? ok({ ...s, dir: join(SESS, s.id) }) : bad(404, '没有这一轮跑测'); }
+  if (path === 'session') { const s = getSession(u.searchParams.get('s') || ''); return s ? ok({ ...s, marks: s.marks.map((m) => ({ ...m, archived: archived(m), locked: locked(m) })), dir: join(SESS, s.id) }) : bad(404, '没有这一轮跑测'); }
   if (path === 'keys' && req.method === 'POST') { const { action, code, reset } = JSON.parse(await body(req)); try { save(KEYF, JSON.stringify(reset ? ACTIONS : setKey(json(KEYF), action, code), null, 1)); } catch (e) { return bad(400, e.message); } return ok(keys()); }
   if (path === 'end') { const id = session?.id; session = null; return ok({ id }); }
   if (path === 'hello') { asr.warm(); return ok({ voice: asr.ready, own: OWN, shot: !OWN && await chrome.hello(page).catch((e) => (console.error('[浏览器]', e.message), false)), count: ongoing()?.marks.filter((m) => !m.deleted).length || 0 }); }
   if (path === 'shot') { const pic = u.searchParams.has('own') ? await body(req) : await chrome.shot(page).catch((e) => (console.error('[截图]', e.message), null)); if (!pic) return ok({ file: null }); const s = current(), file = `shots/${Date.now()}.jpg`; writeFileSync(join(SESS, s.id, file), pic); return ok({ file, url: `${API}files/${encodeURIComponent(s.id)}/${file}` }); }
   if (path === 'list') {   // 游戏画面里的标记列表：只给要显示的几项
     const s = ongoing() && takeBack(session);
-    return ok({ s: s?.id, keys: keys(), ai: feed.state, marks: s ? s.marks.filter((m) => !m.deleted).map((m) => ({ n: m.n, label: m.target?.label || '', text: m.text, note: m.note, asr: m.asr, status: m.status, reply: m.reply, sent: !!m.sent })) : [] });
+    return ok({ s: s?.id, keys: keys(), ai: feed.state, marks: s ? s.marks.filter((m) => !m.deleted).map((m) => ({ n: m.n, label: m.target?.label || '', text: m.text, note: m.note, asr: m.asr, status: m.status, reply: m.reply, taken: !!m.taken, archived: archived(m) })) : [] });
   }
   if (path === 'say') {   // 全程说的一句：4 字节长度 + 说明 + 录音、整屏图、画面依次排好
     const b = await body(req), k = b.readUInt32LE(0), { parts, hint = [], trace, ...rest } = JSON.parse(b.subarray(4, 4 + k).toString()), s = current(), dir = join(SESS, s.id), n = Math.max(0, ...s.marks.map((x) => x.n)) + 1, m = { n, status: 'todo', ...rest }, F = []; let at = 4 + k;
     mkdirSync(join(dir, 'clips', String(n)), { recursive: true }); for (const p of parts) { const d = b.subarray(at, (at += p.size)); if (p.k === 'audio') writeFileSync(join(dir, (m.audio = `audio/${n}.wav`)), d); else if (p.k === 'full') writeFileSync(join(dir, (m.full = `img/${n}-full.jpg`)), d); else { const name = `${String(F.length).padStart(4, '0')}.jpg`; writeFileSync(join(dir, 'clips', String(n), name), d); F.push({ ...p, name }); } }
     if (hint.length) m.guess = find(hint); m.trace = `clips/${n}/trace.json`; writeFileSync(join(dir, m.trace), JSON.stringify(trace)); s.start = Math.min(s.start, m.at); s.marks.push(m); store(s); if (F.length) sayClip(s, m, F, m.long + 0.4); feed.touch(); return ok({ s: s.id, n, count: s.marks.filter((x) => !x.deleted).length });
   }
-  if (path === 'feed' && req.method === 'POST') {   // submit 是首页的「提交」；start / wait / stop 是 AI 那头的 MCP
-    const { act, ms = 50000, p, id, link } = JSON.parse(await body(req));
-    if (act === 'submit') { let n = 0; for (const s of projects().find((x) => x.where === p)?.rounds || []) { const L = s.marks.filter((m) => !m.deleted && !locked(m) && m.asr !== 'busy'); if (!L.length) continue; for (const m of L) m.sent = Date.now(); n += L.length; store(s); } feed.submit(); return ok({ n, ai: feed.state }); }
-    if (act === 'hi') { feed.hi(id, link); return ok({}); } if (act === 'stop') { feed.stop(); return ok({}); } if (act === 'start') { feed.start(); return ok({ home: ORIGIN + API, target }); }
+  if (path === 'feed' && req.method === 'POST') {   // archive / hold 是首页的；start / wait / stop 是 AI 那头的 MCP
+    const { act, ms = 50000, p, id, link, all } = JSON.parse(await body(req));
+    if (act === 'archive') { let n = 0; for (const s of projects().find((x) => x.where === p)?.rounds || []) { const L = s.marks.filter((m) => !m.deleted && !archived(m)); if (!L.length) continue; for (const m of L) m.archived = Date.now(); n += L.length; store(s); } return ok({ n }); }   // 这个 html 的全部归档
+    if (act === 'hold') { feed.hold(); return ok({}); }
+    if (act === 'hi') { feed.hi(id, link); return ok({}); } if (act === 'stop') { feed.stop(); return ok({}); } if (act === 'start') { const older = feed.start(); return ok({ home: ORIGIN + API, target, older }); } if (all) feed.older();
     const R = await feed.wait(Math.min(ms, 3600000), () => res.destroyed); if (res.destroyed) return; if (R?.length) { feed.took(R); for (const s of new Set(R.map((x) => x.s))) store(s); }
     return ok(R ? { idle: feed.idle, items: R.map(({ s, m }) => ({ m, s: s.id, start: s.start, dir: join(SESS, s.id), target: s.target })) } : { stopped: true });
   }
@@ -205,8 +206,8 @@ async function api(req, res, u, path) {
     const s = u.searchParams.get('s') ? getSession(u.searchParams.get('s')) : rounds().filter(got).sort((a, b) => got(b) - got(a))[0], m = s?.marks.find((x) => x.n === num); if (!m) return bad(404, '没有这一条');
     if (path === 'audio') { const b = await body(req), key = `${s.id}/${m.n}`, c = clips.get(key); clips.delete(key); if (b.length) { m.audio = `audio/${m.n}.webm`; writeFileSync(join(SESS, s.id, m.audio), b); if (m.text && (m.typed || !asr.ready)) store(s); else transcribe(s, m); } else { delete m.asr; store(s); } if (c) makeClip(s, m, c); return ok({}); }
     if (path === 'retry') { if (m.audio) transcribe(s, m); return ok({}); }
-    const p = JSON.parse(await body(req)); if (locked(m) && ['text', 'note', 'deleted', 'stills', 'pick'].some((k) => k in p)) return bad(409, '这一条已经提交，要改就在 AI 对话里说'); if ('pick' in p) repick(s, m, String(p.pick).trim());
-    for (const k of ['text', 'note', 'status', 'reply', 'deleted']) if (k in p) m[k] = p[k]; if (p.stills && m.clip?.all) m.clip.stills = m.clip.all.filter((x) => p.stills.includes(x.f)); store(s); return ok(m);
+    const p = JSON.parse(await body(req)); if (locked(m) && ['text', 'note', 'deleted', 'stills', 'pick'].some((k) => k in p)) return bad(409, archived(m) ? '这一条已经归档，先取消归档' : '这一条 AI 已经拿走了，要改就在 AI 对话里说'); if ('pick' in p) repick(s, m, String(p.pick).trim());
+    for (const k of ['text', 'note', 'status', 'reply', 'deleted']) if (k in p) m[k] = p[k]; if ('archived' in p) { m.archived = p.archived ? Date.now() : 0; if (!p.archived) feed.touch(); } if (p.stills && m.clip?.all) m.clip.stills = m.clip.all.filter((x) => p.stills.includes(x.f)); store(s); return ok(m);
   }
   return bad(404, 'not found');
 }

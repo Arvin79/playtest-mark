@@ -63,7 +63,7 @@ function peekOn(e) {
   return peek.ours && (e.type === 'pointerlockchange' || (/^(mouse|pointer|click|dblclick|auxclick|contextmenu|wheel)/.test(e.type) && (e.target === peek.el || e.target.tagName === 'CANVAS')));   // 别让玩法以为要暂停，也别转视角、开枪
 }
 async function endPeek(back) { const p = peek; if (!p) return; peek = null; drawList(); if (!p.el) return; if (!(back && (await relockTo(p.el))) && p.ours) tellLock(p.el); }   // 玩法自己用 Alt 放开的也要锁回去，只是不用替它报
-const openMarkPage = (n) => window.open(`/__mark/?s=${encodeURIComponent(list.s)}#n${n}`, '_blank');
+const openMarkPage = (n) => window.open(`/__mark/?s=${encodeURIComponent(list.s)}#n${n}`, 'playtest-home')?.focus();   // 首页还开着就用那个页签
 
 // ── 每 0.1 秒记一次状态，只留最近 5 秒（边玩边说时一直留）
 const samples = []; raw.si(() => { if (mode !== 'idle') return; const t = raw.now(), s = ask('sample'); if (s) samples.push({ t, ...s }); const need = live?.open ? talkNeed() : live ? 0 : t - 5000; for (const L of [samples, log]) while (L.length && L[0].t < need) L.shift(); }, 100);
