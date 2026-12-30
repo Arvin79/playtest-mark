@@ -17,7 +17,7 @@ function listPanel(d, data, onPick) {
   const E = (tag, cls, text) => { const e = d.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }, box = E('div', 'ml' + (onPick ? ' tap' : '')), top = E('header'), ol = E('ol');
   top.append(E('b', '', `本轮标记 ${data.marks.length} 条`), E('span', '', '收起'), E('kbd', '', KEYS.list.name)); box.append(top, ol);
   for (const m of [...data.marks].reverse()) {
-    const li = E('li'), [cls, st, more] = markState(m), said = m.text || m.note, s = E('small', cls); s.append(E('b', '', st), more ? `　${more}` : '');
+    const li = E('li'), [cls, st, more] = markState(m), said = m.text || m.note, s = E('small', cls); s.append(E('b', '', (m.scope === 'doc' ? '只改文档　' : '') + st), more ? `　${more}` : '');
     li.append(E('i', '', m.n), E('p', said ? '' : 'dim', said || (m.asr === 'busy' ? '……' : m.label)), s); if (m.text && m.note) { const p = E('small', '', `打字：${m.note}`); li.insertBefore(p, s); }
     li.dataset.n = m.n; if (onPick) { li.tabIndex = 0; li.title = '打开这一条'; li.onclick = () => onPick(m.n); li.onkeydown = (e) => { if (e.key === 'Enter') { e.stopPropagation(); onPick(m.n); } }; } ol.append(li);
   }

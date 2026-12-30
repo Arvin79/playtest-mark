@@ -82,7 +82,7 @@ function gather(T, s) {
     best = on ? { info: on.info, hint: on.hint } : s.aim, name = s.aim?.info.object?.name;
   const points = P.map((p) => ({ label: p.label, from: z(Math.max(p.a, from)), to: z(Math.min(p.b, to)), ...(p.info.dom?.selector && { selector: p.info.dom.selector }), ...(p.click && { click: true }) }));
   const acts = ups.map((u) => u[0]).filter((t) => t >= s.a - 3000 && t <= s.a).slice(-2);
-  return { s, F, acts, audio: T.tape.cut(from, to), meta: { kind: 'live', talk: T.id, at: Math.round(s.a + D), long: z(s.b), view: { w: innerWidth, h: innerHeight }, text: s.text, target: { label: on ? `指着 ${on.label}` : name ? `${locked() ? '准星对着' : '指着'} ${name}` : s.state.summary || document.title, ...best?.info }, state: s.state, hint: best?.hint?.filter(Boolean) || [], points,
+  return { s, F, acts, audio: T.tape.cut(from, to), meta: { kind: 'live', talk: T.id, at: Math.round(s.a + D), long: z(s.b), view: { w: innerWidth, h: innerHeight }, text: s.text, target: { label: on ? `指着 ${on.label}` : name ? `${locked() ? '准星对着' : '指着'} ${name}` : s.state.summary || document.title, ...best?.info }, state: s.state, scope: on?.el ? scopeOf(on.el) : isDoc() ? 'proto' : undefined, place: (on?.el && scopeOf(on.el) === 'doc' && docPlace(on.el)) || undefined, hint: best?.hint?.filter(Boolean) || [], points,
     keys: ups.slice(0, 40).map(([a, b, k]) => `${z(a)}s ${key(k)}（按住 ${Math.round((b - a) / 100) / 10}s）`).join('，'), trace: { zero: '0 = 开始说话，单位秒', keys: ups.map(([a, b, k]) => ({ key: key(k), from: z(a), to: z(b) })), points, samples: walk.filter((x) => x.t >= from && x.t <= to).map(({ t, ...x }) => ({ t: z(t), ...x })) } } };
 }
 async function sendSay(T, { s, F, acts, audio, meta }) {

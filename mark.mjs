@@ -14,7 +14,7 @@ import { archived, createFeed, queued } from './lib/feed.mjs';
 import { ACTIONS, keysOf, setKey } from './lib/keys.mjs';
 import { runMcp } from './lib/mcp.mjs';
 import { createFinder, writeReport } from './lib/report.mjs';
-import { isSource, needsBuild, rootOf } from './lib/source.mjs';
+import { isSource, needsBuild, rootOf, srcBeside } from './lib/source.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url)), self = join(here, 'mark.mjs'), PORT = (process.argv[2] === 'mcp' && +process.argv[3]) || +process.argv.find((x) => /^--port=\d+$/.test(x))?.slice(7) || +process.env.MARK_PORT || 8850, SESS = resolve(process.env.MARK_SESSIONS || join(here, 'sessions'));
 const CONF = process.env.MARK_TARGETS || join(here, 'targets.json'), conf = { words: '', targets: [], ...(existsSync(CONF) && JSON.parse(readFileSync(CONF, 'utf8'))) };
@@ -52,7 +52,7 @@ if (args[0] === 'status') {
   console.log(`第 ${n} 条 → ${st}`); process.exit(0);
 }
 
-if (args[0] === 'mcp') await runMcp({ api: `${ORIGIN}${API}api/`, self, port: PORT, version: '1.1.6' });
+if (args[0] === 'mcp') await runMcp({ api: `${ORIGIN}${API}api/`, self, port: PORT, version: '1.1.7' });
 
 // ── 被测对象
 let target = null, session = null, find = () => [];
@@ -78,7 +78,7 @@ function current() {
   if (ongoing()) return session; const d = new Date(), { name, file, url, root, source, notes, build } = target;
   const id = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}_${safeName(name)}`;
   for (const p of ['shots', 'img', 'audio', 'clips']) mkdirSync(join(SESS, id, p), { recursive: true });
-  session = { id, start: +d, target: { name, file, url, root, source, notes, build, words: target.words }, marks: [] }; loaded.set(id, session); store(session); return session;
+  session = { id, start: +d, target: { name, file, url, root, source, notes, build, src: target.auto && srcBeside(file) || undefined, words: target.words }, marks: [] }; loaded.set(id, session); store(session); return session;
 }
 
 /** 打开过的 html，每个带上自己的全部记录。最近测过的在前。 */
@@ -178,7 +178,7 @@ async function api(req, res, u, path) {
   if (path === 'shot') { const pic = u.searchParams.has('own') ? await body(req) : await chrome.shot(page).catch((e) => (console.error('[截图]', e.message), null)); if (!pic) return ok({ file: null }); const s = current(), file = `shots/${Date.now()}.jpg`; writeFileSync(join(SESS, s.id, file), pic); return ok({ file, url: `${API}files/${encodeURIComponent(s.id)}/${file}` }); }
   if (path === 'list') {   // 游戏画面里的标记列表：只给要显示的几项
     const s = ongoing() && takeBack(session);
-    return ok({ s: s?.id, keys: keys(), ai: feed.state, marks: s ? s.marks.filter((m) => !m.deleted).map((m) => ({ n: m.n, label: m.target?.label || '', text: m.text, note: m.note, asr: m.asr, status: m.status, reply: m.reply, taken: !!m.taken, archived: archived(m) })) : [] });
+    return ok({ s: s?.id, keys: keys(), ai: feed.state, marks: s ? s.marks.filter((m) => !m.deleted).map((m) => ({ n: m.n, label: m.target?.label || '', text: m.text, note: m.note, asr: m.asr, status: m.status, reply: m.reply, scope: m.scope, taken: !!m.taken, archived: archived(m) })) : [] });
   }
   if (path === 'say') {   // 全程说的一句：4 字节长度 + 说明 + 录音、整屏图、画面依次排好
     const b = await body(req), k = b.readUInt32LE(0), { parts, hint = [], trace, ...rest } = JSON.parse(b.subarray(4, 4 + k).toString()), s = current(), dir = join(SESS, s.id), n = Math.max(0, ...s.marks.map((x) => x.n)) + 1, m = { n, status: 'todo', ...rest }, F = []; let at = 4 + k;
@@ -198,14 +198,15 @@ async function api(req, res, u, path) {
     m.full = image(dir, `${n}-full`, full); m.crop = image(dir, `${n}-crop`, crop); if (hint.length) m.guess = find(hint);
     if (trace) { mkdirSync(join(dir, 'clips', String(n)), { recursive: true }); m.trace = `clips/${n}/trace.json`; writeFileSync(join(dir, m.trace), JSON.stringify(trace)); }
     if (m.kind === 'live') { const c = frames || chrome.clipStop(page); if (d.hasAudio) clips.set(`${s.id}/${n}`, c); else makeClip(s, m, c); }
-    if (d.hasAudio && !m.text) m.asr = 'busy'; delete m.hasAudio; s.start = Math.min(s.start, m.at); s.marks.push(m); store(s); feed.touch(); return ok({ s: s.id, n, count: s.marks.filter((x) => !x.deleted).length });
+    if (d.hasAudio && !m.text) { m.asr = 'busy'; setTimeout(() => { if (m.asr === 'busy' && !m.audio) { delete m.asr; store(s); } }, 30000); } delete m.hasAudio;   // 录音没传到（传之前页面刷新了）：不再一直显示转写中
+    s.start = Math.min(s.start, m.at); s.marks.push(m); store(s); feed.touch(); return ok({ s: s.id, n, count: s.marks.filter((x) => !x.deleted).length });
   }
   if (path === 'mark' || path === 'audio' || path === 'retry') {
     const num = +u.searchParams.get('n'), got = (x) => x.marks.find((y) => y.n === num)?.taken || 0;   // 隔了一阵再回对话，AI 可能说不出是哪一轮：就当是最近交给它的那一轮
     const s = u.searchParams.get('s') ? getSession(u.searchParams.get('s')) : rounds().filter(got).sort((a, b) => got(b) - got(a))[0], m = s?.marks.find((x) => x.n === num); if (!m) return bad(404, '没有这一条');
     if (path === 'audio') { const b = await body(req), key = `${s.id}/${m.n}`, c = clips.get(key); clips.delete(key); if (b.length) { m.audio = `audio/${m.n}.webm`; writeFileSync(join(SESS, s.id, m.audio), b); if (m.text && (m.typed || !asr.ready)) store(s); else transcribe(s, m); } else { delete m.asr; store(s); } if (c) makeClip(s, m, c); return ok({}); }
     if (path === 'retry') { if (m.audio) transcribe(s, m); return ok({}); }
-    const p = JSON.parse(await body(req)); if (archived(m) && ['text', 'note', 'deleted', 'stills', 'pick', 'archived'].some((k) => k in p && !(k === 'archived' && queued(m)))) return bad(409, queued(m) ? '这一条已经归档，要改内容先取消归档' : 'AI 已经收到这一条了，要改就在 AI 对话里说'); if ('pick' in p) repick(s, m, String(p.pick).trim());
+    const p = JSON.parse(await body(req)); if (archived(m) && ['text', 'note', 'deleted', 'stills', 'pick', 'scope', 'archived'].some((k) => k in p && !(k === 'archived' && queued(m)))) return bad(409, queued(m) ? '这一条已经归档，要改内容先取消归档' : 'AI 已经收到这一条了，要改就在 AI 对话里说'); if ('pick' in p) repick(s, m, String(p.pick).trim()); if (m.scope && ['proto', 'doc'].includes(p.scope)) { m.scope = p.scope; m.scopeBy = 'user'; }
     for (const k of ['text', 'note', 'status', 'reply', 'deleted']) if (k in p) m[k] = p[k]; if ('archived' in p) { m.archived = p.archived ? Date.now() : 0; if (!p.archived) delete m.sent; feed.put(); } if (p.stills && m.clip?.all) m.clip.stills = m.clip.all.filter((x) => p.stills.includes(x.f)); store(s); return ok(m);
   }
   return bad(404, 'not found');
