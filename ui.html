@@ -86,7 +86,7 @@ function steps(d) {
     step(1, '选择 demo', text('选 html 文件，或把路径、网址粘贴到最上面。添加过的都在下面。'), acts(b('选择文件', choose, 'main'))),
     step(2, '测试麦克风', text(say), acts(voice === 'need' && !model && b('下载语音包', getVoice), (voice !== 'no' || model) && mic.box)),
     step(3, '开始测试，记录内容', text(`${K[0]} 冻住画面，点哪里不对，说一句。${K[1]} 不停下来，边玩边说。每条自动保存，记完回这里归档。`), acts(cur ? b('开始跑测', () => start(cur.q, cur.where), 'main') : '', h('span', { className: 'last', textContent: cur ? cur.name : '先选一个 demo' }))),
-    step(4, '链接 AI，开始修改', text('归档后 AI 会直接在后台修改，期间测试包可能不稳定。'), way('方式一：MCP 直接链接', now, a?.talk && !old, a && (old && a.self) || a && `${a.dir}${a.talk ? `，${when(a.talk)} 接上` : ''}`, url && h('a', { className: 'btn', href: url, textContent: '打开对话' }), b(a ? '设置' : '链接', openAi)), way('方式二：本地跑测记录文件', '不用链接：点「复制给 AI」，粘贴到对话里', false, d.root, any && b('打开文件夹', () => api('folder', {}).catch((e) => alert(e.message))))));
+    step(4, '链接 AI，开始修改', text('归档后 AI 会直接在原来的 HTML 上修改，期间测试包可能不稳定。要留原样，先自己备份。'), way('方式一：MCP 直接链接', now, a?.talk && !old, a && (old && a.self) || a && `${a.dir}${a.talk ? `，${when(a.talk)} 接上` : ''}`, url && h('a', { className: 'btn', href: url, textContent: '打开对话' }), b(a ? '设置' : '链接', openAi)), way('方式二：本地跑测记录文件', '不用链接：点「复制给 AI」，粘贴到对话里', false, d.root, any && b('打开文件夹', () => api('folder', {}).catch((e) => alert(e.message))))));
 }
 /** 快捷键设置：点一个键 → 按下新键就换好，玩法页面 2 秒内跟着变。 */
 let KEYS = null, waiting = null; const KEY_TEXT = { mark: ['冻结标记', '冻住画面开始标记，再按一次继续玩'], live: ['边玩边说', '按一次开始，之后随时说；再按一次结束'], list: ['标记列表', '展开或收起左边的列表'], mouse: ['唤出鼠标', '按住唤出，松开回到玩法'] };
@@ -140,8 +140,8 @@ function item(s, m) {
 const copyFor = async (p) => { const md = (r) => `${p.root}\\${r.id}\\清单.md`, todo = p.rounds.filter((r) => r.go); if (!todo.length && p.open) return void alert('还没有归档的。先归档，AI 才会改。'); const L = (todo.length ? todo : p.rounds).map(md); await navigator.clipboard.writeText(L.length > 1 ? `处理下面 ${L.length} 份跑测清单，按每份里面的要求逐条修改并回写状态：\n${L.join('\n')}` : `处理这份跑测清单，按里面的要求逐条修改并回写状态：${L[0]}`); return true; };
 /** 底栏：归档了 AI 才开始改 */
 function archiveBar(p, on, copy) {
-  const bar = (t, small, b) => h('div', { className: 'send' }, h('p', {}, h('b', { textContent: t }), h('small', { textContent: small })), b);
-  if (on && p.open) { const b = h('button', { className: 'main', textContent: `全部归档 ${p.open} 条`, onclick: async () => { b.disabled = true; await saving; await api('feed', { act: 'archive', p: p.where }).catch((e) => alert(e.message)); refresh(); } }); return bar('归档 = 无需再次修改', '归档以后，AI 会直接在后台开始修改，期间测试包可能不稳定。没归档的只存着，AI 不会改。', b); }
+  const bar = (t, small, b, warn) => h('div', { className: 'send' }, h('p', {}, h('b', { textContent: t }), h('small', { textContent: small }), warn && h('small', { className: 'warn', textContent: warn })), b);
+  if (on && p.open) { const b = h('button', { className: 'main', textContent: `全部归档 ${p.open} 条`, onclick: async () => { b.disabled = true; await saving; await api('feed', { act: 'archive', p: p.where }).catch((e) => alert(e.message)); refresh(); } }); return bar('归档 = 无需再次修改', '归档以后，AI 会直接在后台开始修改，期间测试包可能不稳定。没归档的只存着，AI 不会改。', b, 'AI 直接改原来的 HTML 文件，工具不备份。要留原样，先自己复制一份；或者改用复制的那份跑测，AI 就只改那份。'); }
   if (!p.queue || p.ai === 'wait') return false;
   return p.ai ? bar(`已归档 ${p.queue} 条，AI 还没收到`, p.ai === 'work' ? '它改完手上的就会来取。' : '回 AI 对话里说一声「继续」，它就会收到。') : bar(`已归档 ${p.queue} 条，还没接上 AI 对话`, '在第 4 步链接；不想链接，就点「复制给 AI」，粘贴到对话里。', copy);
 }
