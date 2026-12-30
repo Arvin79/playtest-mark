@@ -136,8 +136,8 @@ function item(s, m) {
   if (!lock) return card; const id = mid(s, m.n), said = m.text || m.note || name || '没有文字';
   return h('details', { id, className: 'arch', open: unfold.has(id), ontoggle: (e) => unfold[e.target.open ? 'add' : 'delete'](id) }, h('summary', {}, h('i', { textContent: '✓', ariaHidden: 'true' }), h('b', { textContent: `第 ${m.n} 条` }), h('span', { textContent: said, title: said }), h('em', { className: 'st ' + m.status, textContent: { todo: m.taken ? 'AI 正在改' : '已归档，等 AI 来改', ask: '有疑问，去对话里聊' }[m.status] || ST[m.status] })), card);
 }
-/** 给 AI 的那句话：处理哪几份清单 */
-const copyFor = async (p) => { const md = (r) => `${p.root}\\${r.id}\\清单.md`, todo = p.rounds.filter((r) => r.go); if (!todo.length && p.open) return void alert('还没有归档的。先归档，AI 才会改。'); const L = (todo.length ? todo : p.rounds).map(md); await navigator.clipboard.writeText(L.length > 1 ? `处理下面 ${L.length} 份跑测清单，按每份里面的要求逐条修改并回写状态：\n${L.join('\n')}` : `处理这份跑测清单，按里面的要求逐条修改并回写状态：${L[0]}`); return true; };
+/** 给 AI 的那段话：测的是哪个 html、在哪个文件夹、处理哪几份清单。网址没有文件夹 */
+const copyFor = async (p) => { const md = (r) => `${p.root}\\${r.id}\\清单.md`, todo = p.rounds.filter((r) => r.go); if (!todo.length && p.open) return void alert('还没有归档的。先归档，AI 才会改。'); const L = (todo.length ? todo : p.rounds).map(md); const at = /^https?:/.test(p.where) ? [`跑测的网址：${p.where}`] : [`跑测的 html：${p.where}`, `所在文件夹：${p.where.replace(/[\\/][^\\/]*$/, '')}`]; await navigator.clipboard.writeText([L.length > 1 ? `处理下面 ${L.length} 份跑测清单，按每份里面的要求逐条修改并回写状态。` : '处理这份跑测清单，按里面的要求逐条修改并回写状态。', ...at, '跑测清单：', ...L].join('\n')); return true; };
 /** 底栏：归档了 AI 才开始改 */
 function archiveBar(p, on, copy) {
   const bar = (t, small, b, warn) => h('div', { className: 'send' }, h('p', {}, h('b', { textContent: t }), h('small', { textContent: small }), warn && h('small', { className: 'warn', textContent: warn })), b);

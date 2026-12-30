@@ -52,7 +52,7 @@ if (args[0] === 'status') {
   console.log(`第 ${n} 条 → ${st}`); process.exit(0);
 }
 
-if (args[0] === 'mcp') await runMcp({ api: `${ORIGIN}${API}api/`, self, port: PORT, version: '1.1.5' });
+if (args[0] === 'mcp') await runMcp({ api: `${ORIGIN}${API}api/`, self, port: PORT, version: '1.1.6' });
 
 // ── 被测对象
 let target = null, session = null, find = () => [];
