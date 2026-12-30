@@ -8,21 +8,21 @@ const CSS_LIST = `.ml{position:fixed;left:12px;top:12px;width:300px;max-height:c
 .mp{position:fixed;left:12px;top:calc(50% + 6px);display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:4px;background:rgba(18,20,24,.8); color:#F2F3F5;font:12px/18px "Microsoft YaHei",sans-serif;white-space:nowrap}.mp kbd{font:600 11px/18px Arial;padding:0 6px;border-radius:3px;background:#434B57}.mp em{font-style:normal;color:#FFB020}:host(.peek) .ml,:host(.peek) .mp{pointer-events:auto;cursor:pointer}`;
 
 /** 一条现在的状态：[颜色类, 状态, 补充说明] */
-function markState(m, ai) {
+function markState(m) {
   const said = m.text || m.note; if (m.asr === 'busy') return ['run', '语音转文字中', '']; if (m.asr === 'error' && !said) return ['bad', '转文字失败', '点开可以重试，或直接打字'];
-  if (m.archived) return ['', '已归档', '']; if (!said) return ['bad', '没有内容', '点开可以补一句']; return { done: ['ok', 'AI 已改', m.reply], ask: ['you', 'AI 有疑问', m.reply], skip: ['', 'AI 说不改', m.reply] }[m.status] || (m.taken ? ['run', 'AI 正在改', ''] : ai ? ['', '已存好，等 AI 来改', ''] : ['', '已存好', '']);
+  if (!said && !m.archived) return ['bad', '没有内容', '点开可以补一句']; return { done: ['ok', 'AI 已改', m.reply], ask: ['you', 'AI 有疑问', m.reply], skip: ['', 'AI 说不改', m.reply] }[m.status] || (m.taken ? ['run', 'AI 正在改', ''] : m.archived ? ['run', '已归档，等 AI 来改', ''] : ['', '已存好，没归档', '']);
 }
 /** 展开的列表。onPick 有值才能点。 */
 function listPanel(d, data, onPick) {
   const E = (tag, cls, text) => { const e = d.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }, box = E('div', 'ml' + (onPick ? ' tap' : '')), top = E('header'), ol = E('ol');
   top.append(E('b', '', `本轮标记 ${data.marks.length} 条`), E('span', '', '收起'), E('kbd', '', KEYS.list.name)); box.append(top, ol);
   for (const m of [...data.marks].reverse()) {
-    const li = E('li'), [cls, st, more] = markState(m, data.ai), said = m.text || m.note, s = E('small', cls); s.append(E('b', '', st), more ? `　${more}` : '');
+    const li = E('li'), [cls, st, more] = markState(m), said = m.text || m.note, s = E('small', cls); s.append(E('b', '', st), more ? `　${more}` : '');
     li.append(E('i', '', m.n), E('p', said ? '' : 'dim', said || (m.asr === 'busy' ? '……' : m.label)), s); if (m.text && m.note) { const p = E('small', '', `打字：${m.note}`); li.insertBefore(p, s); }
     li.dataset.n = m.n; if (onPick) { li.tabIndex = 0; li.title = '打开这一条'; li.onclick = () => onPick(m.n); li.onkeydown = (e) => { if (e.key === 'Enter') { e.stopPropagation(); onPick(m.n); } }; } ol.append(li);
   }
   if (!data.marks.length) { const li = E('li'); li.append(E('i'), E('p', 'dim', '还没有标记。冻结后点控件或拖框，直接说话就行')); ol.append(li); }
-  const open = data.marks.filter((m) => !m.archived).length; if (onPick && open) { const go = E('button', 'go', `去首页看记录（${open} 条没归档）`); go.type = 'button'; go.onclick = () => onPick(''); box.append(go); }
+  const open = data.marks.filter((m) => !m.archived).length; if (onPick && open) { const go = E('button', 'go', `去首页归档（${open} 条）`); go.type = 'button'; go.onclick = () => onPick(''); box.append(go); }
   return box;
 }
 /** 收起时的小条。 */

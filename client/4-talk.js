@@ -96,5 +96,5 @@ async function stopTalk(quiet) {
   toast(quiet ? '' : '正在收尾…', 0); saving++;
   try { await T.ear.stop(); T.flush(); T.off(); await T.last; } finally { saving--; T.off(); }
   if (quiet) return pullList(); if (T.n) openIdle = true; await pullList(); drawList(); if (live) return;   // 已经又开始听了，别盖掉它的提示
-  toast(T.n ? `记了 ${T.n} 条，都存好了${list.ai ? '。AI 会在后台改，测试包可能不稳定' : ''}` : T.lost ? '没存上，跑测标记可能关了' : T.tape.peak > 0.01 ? '没有听出说话' : '没有录到声音，检查一下麦克风', 8000, !T.n);
+  toast(T.n ? `记了 ${T.n} 条，都存好了。回首页归档，AI 才会开始改` : T.lost ? '没存上，跑测标记可能关了' : T.tape.peak > 0.01 ? '没有听出说话' : '没有录到声音，检查一下麦克风', 8000, !T.n);
 }
